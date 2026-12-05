@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Velvet Static: FM industrial drum engine for the M-VAVE FM-1.
+ * Portable C (no libc math): builds for the FM-1, the host test harness
+ * and the WebAssembly preview. */
+#ifndef VS_ENGINE_H
+#define VS_ENGINE_H
+#include <stdint.h>
+#include <stddef.h>
+
+/* On the FM-1 the render path and everything it touches must live in RAM:
+ * the audio interrupt keeps running while Flash is being programmed. */
+#if defined(__GCC_PI32V2__)
+#include "fm1.h"
+#define VS_AUDIO_CODE FM1_AUDIO_CODE
+#define VS_AUDIO_DATA FM1_AUDIO_DATA
+#endif
+#ifndef VS_AUDIO_CODE
+#define VS_AUDIO_CODE
+#endif
+#ifndef VS_AUDIO_DATA
+#define VS_AUDIO_DATA
+#endif
+
+#define VS_SR          44100
+#define VS_TRACKS      8
+#define VS_MAX_STEPS   64
+#define VS_PATTERNS    16
+
+/* ---- Per-track sound parameters (all stored as 0..127), 9 pages of 4 ---- */
+enum vs_param {
+    /* BODY  */ VS_TUNE, VS_DECAY, VS_PAMT, VS_PDEC,
+    /* SHAPE */ VS_HOLD, VS_SUB, VS_SNAP, VS_RES,
+    /* FM    */ VS_RATIO, VS_INDEX, VS_FMDEC, VS_FDBK,
+    /* NOISE */ VS_NOISE, VS_NZTYPE, VS_NZDEC, VS_NZTONE,
+    /* HIT   */ VS_CLICK, VS_PUNCH, VS_ACCENT, VS_VARY,
+    /* DIRT  */ VS_DRIVE, VS_DTYPE, VS_SHAPE, VS_BIAS,
+    /* GRIT  */ VS_BITS, VS_RATE, VS_TONE, VS_MIX,
+    /* SEND  */ VS_CHO, VS_DLY, VS_VRB, VS_DUCK,
+    /* OUT   */ VS_LEVEL, VS_PAN, VS_CHOKE, VS_GATE,
+    VS_NPARAM
+};
+
+/* ---- Master / FX parameters (0..127), 6 pages of 4 ---- */
+enum vs_mparam {
+    /* CHORUS */ VS_M_CHRATE, VS_M_CHDEPTH, VS_M_CHWIDTH, VS_M_CHRET,
+    /* DELAY  */ VS_M_DLTIME, VS_M_DLFDBK, VS_M_DLTONE, VS_M_DLDIRT,
+    /* REVERB */ VS_M_RVSIZE, VS_M_RVDAMP, VS_M_RVGATE, VS_M_RVRET,
+    /* M.DIRT */ VS_M_DRIVE, VS_M_DTYPE, VS_M_SHAPE, VS_M_BIAS,
+    /* OUTPUT */ VS_M_BITS, VS_M_TONE, VS_M_MIX, VS_M_OUT,
+    /* GLOBAL */ VS_M_TEMPO, VS_M_SWING, VS_M_LENGTH, VS_M_PATTERN,
+    VS_NMPARAM
+};
+
+enum vs_dist { VS_D_SOFT, VS_D_HARD, VS_D_FOLD, VS_D_RECT, VS_D_FUZZ, VS_D_RASP, VS_NDIST };
+enum vs_noise { VS_N_WHITE, VS_N_METAL, VS_N_RING, VS_NNOISE };
+
+/* Step flags */
+#define VS_STEP_ON      0x01u
+#define VS_STEP_ACCENT  0x02u
+#define VS_STEP_RATCHET 0x0cu   /* (flags>>2)&3 -> 1..4 hits */
+
+struct vs_pattern {
+    uint8_t steps[VS_TRACKS][VS_MAX_STEPS];
+    uint8_t length[VS_TRACKS];     /* 1..64 */
+};
+
+/* Persistent state: everything a save writes. */
+struct vs_state {
+    uint8_t param[VS_TRACKS][VS_NPARAM];
+    uint8_t mparam[VS_NMPARAM];
+    uint8_t mute;                  /* bit per track */
+    uint8_t current;               /* pattern index */
+    struct vs_pattern pattern[VS_PATTERNS];
+};
+
+/* Performance macros, held from the panel. */
+enum { VS_PERF_FILL = 1, VS_PERF_STUTTER = 2, VS_PERF_BLAST = 4 };
+
+/* --- Lifecycle --- */
+void vs_engine_init(void);                         /* defaults + demo kit */
+struct vs_state *vs_state(void);
+void vs_engine_load_defaults(void);
+void vs_engine_apply_all(void);                    /* after loading a state */
+
+/* --- Control-context edits (UI / MIDI task) --- */
+void vs_param_set(unsigned track, unsigned p, int value);
+void vs_mparam_set(unsigned p, int value);
+void vs_trigger(unsigned track, unsigned velocity);   /* panel task, queued, 1..127 */
+void vs_trigger_midi(unsigned track, unsigned velocity); /* MIDI task, separate queue */
+void vs_transport(int run);                        /* 1 start, 0 stop */
+int  vs_running(void);
+void vs_perf(unsigned mask);
+void vs_pattern_select(unsigned index);            /* queued to bar end if running */
+unsigned vs_pattern_pending(void);                 /* 0xff when none */
+void vs_record_hit(unsigned track, unsigned accent); /* quantized live record */
+
+/* --- Read-back for the UI --- */
+unsigned vs_track_position(unsigned track);        /* current step index */
+unsigned vs_track_activity(unsigned track);        /* 0..255 envelope for meters */
+void vs_scope_read(int8_t out[120]);               /* recent master output */
+unsigned vs_output_peak(void);                     /* 0..255 */
+
+/* --- Audio context --- */
+VS_AUDIO_CODE void vs_render(int32_t *out_q23, unsigned frames); /* interleaved L/R */
+
+/* --- Text helpers for the UI --- */
+const char *vs_param_name(unsigned p);
+const char *vs_mparam_name(unsigned p);
+void vs_param_format(unsigned track, unsigned p, char out[8]);
+void vs_mparam_format(unsigned p, char out[8]);
+const char *vs_track_name(unsigned track);
+const char *vs_dist_name(unsigned type);
+unsigned vs_dist_type(int track);                  /* -1 = master */
+/* Static transfer curve of a track's dirt stage (-1 = master), for display:
+ * input -1..1 at unity level, output roughly -1..1. Control context. */
+float vs_dirt_curve(int track, float x);
+
+/* --- Persistence helpers --- */
+uint32_t vs_crc32(const void *data, size_t bytes);
+int vs_state_valid(const struct vs_state *s);
+
+#endif

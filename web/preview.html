@@ -1,0 +1,192 @@
+<title>Velvet Static</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;900&family=Big+Shoulders+Text:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a dark instrument you play, not a page you read
+   IDEA the FM-1 itself, re-skinned: a black housing with an oxblood velvet screen
+   PICTURE the live 240x240 firmware screen, rendered by the real C code, drawn large
+   COLOUR near-black housing #0c0a0b, oxblood #7a0d18, hot red #eb1e28, bone #e8dcc0
+   TYPE Big Shoulders Display for marks + Big Shoulders Text labels + Inter body
+   LAYOUT laptop: screen left, encoders right, keys across the bottom; phone: screen, encoders, keys, buttons */
+:root{color-scheme:dark;--bg:#070506;--house:#141012;--house2:#1d171a;--edge:#2b2226;--ink:#e8dcc0;--dim:#9c8f7a;--blood:#7a0d18;--red:#eb1e28;--led:#ff3b3b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:radial-gradient(120% 80% at 50% 0%,#2a0910 0%,var(--bg) 60%);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100%}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1080px;margin:0 auto}
+h1{font:900 clamp(34px,5vw,52px)/1.05 "Big Shoulders Display",Impact,sans-serif;letter-spacing:-.01em;margin:0}
+h1 span{color:var(--red)}
+.lede{color:var(--dim);margin:.4em 0 0;max-width:62ch}
+.device{margin-top:22px;background:linear-gradient(180deg,var(--house2),var(--house));border:1px solid var(--edge);border-radius:22px;padding:clamp(14px,2.4vw,26px);box-shadow:inset 0 1px 0 #3a2e33,0 30px 60px -30px #000}
+.top{display:grid;grid-template-columns:minmax(0,480px) minmax(0,1fr);gap:clamp(14px,2.5vw,28px);align-items:start}
+.screen{position:relative;background:#000;border-radius:10px;padding:8px;border:1px solid #000;box-shadow:inset 0 0 0 2px #241b1f}
+canvas{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;border-radius:4px}
+.power{position:absolute;inset:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(5,2,3,.72);border-radius:4px;border:0;color:var(--ink);font:700 22px "Big Shoulders Text",sans-serif;letter-spacing:.02em;cursor:pointer;width:calc(100% - 16px)}
+.power[hidden]{display:none}
+.power small{font:400 13px Inter,sans-serif;color:var(--dim)}
+.power i{width:54px;height:54px;border-radius:50%;border:2px solid var(--red);display:grid;place-items:center;font-style:normal;color:var(--red);font-size:26px}
+.ctl{display:grid;gap:16px}
+.encs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 8px}
+.enc{display:flex;flex-direction:column;align-items:center;gap:4px;touch-action:none;user-select:none;cursor:ns-resize}
+.knob{width:clamp(44px,5.5vw,58px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 35% 30%,#3a3035,#120d0f 70%);border:1px solid #000;box-shadow:0 3px 0 #000,inset 0 1px 0 #4a3d43;position:relative}
+.knob::after{content:"";position:absolute;left:50%;top:6%;width:3px;height:30%;margin-left:-1.5px;background:var(--ink);border-radius:2px;transform-origin:50% 145%;transform:rotate(var(--a,0deg))}
+.enc b{font:700 13px "Big Shoulders Text",sans-serif;letter-spacing:.04em}
+.enc em{font:400 12px Inter,sans-serif;color:var(--dim);font-style:normal;text-align:center;line-height:1.2}
+.vol{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;font:700 13px "Big Shoulders Text",sans-serif;color:var(--dim)}
+input[type=range]{width:100%;accent-color:var(--red);height:28px}
+.btns{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.btn{position:relative;min-height:52px;border-radius:9px;border:1px solid #000;background:linear-gradient(180deg,#2a2226,#191315);color:var(--ink);font:700 14px/1.05 "Big Shoulders Text",sans-serif;letter-spacing:.03em;cursor:pointer;padding:12px 4px 6px;touch-action:none;box-shadow:0 3px 0 #000}
+.btn small{display:block;font:500 11px Inter,sans-serif;color:var(--dim);letter-spacing:0;margin-top:3px}
+.btn:active,.btn.down{transform:translateY(2px);box-shadow:0 1px 0 #000}
+.btn::before{content:"";position:absolute;top:5px;left:50%;width:14px;height:3px;margin-left:-7px;border-radius:2px;background:#3b1418}
+.btn.lit::before{background:var(--led);box-shadow:0 0 8px var(--led)}
+.btn.latch{outline:2px solid var(--red);outline-offset:-2px}
+.btn:focus-visible,.key:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.keys{position:relative;margin-top:18px;height:clamp(110px,16vw,150px);user-select:none;touch-action:none}
+.key{position:absolute;bottom:0;border:1px solid #000;cursor:pointer;padding:0}
+.key.w{top:0;background:linear-gradient(180deg,#d9cfbb,#b9ad96);border-radius:0 0 6px 6px}
+.key.b{top:0;height:60%;background:linear-gradient(180deg,#2a2124,#0d0a0b);border-radius:0 0 5px 5px;z-index:2}
+.key.down.w{background:#a1957f}.key.down.b{background:#3a2f33}
+.key .l{position:absolute;left:50%;bottom:8px;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:#4a3a2d}
+.key.b .l{background:#2a1013;bottom:6px}
+.key.lit .l{background:var(--led);box-shadow:0 0 8px var(--led)}
+.key span{position:absolute;left:0;right:0;bottom:22px;text-align:center;font:700 11px "Big Shoulders Text",sans-serif;color:#5a4d3e}
+.key.b span{color:#a38c7a;bottom:18px;font-size:10px}
+.map{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,3vw,40px)}
+.map h2{font:700 22px/1.1 "Big Shoulders Display",sans-serif;margin:0 0 8px;color:var(--ink)}
+.map dl{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;font-size:14px}
+.map dt{font:700 14px "Big Shoulders Text",sans-serif;color:var(--red);letter-spacing:.03em;white-space:nowrap}
+.map dd{margin:0;color:var(--dim)}
+.note{font-size:13px;color:var(--dim);margin-top:18px}
+kbd{font:600 12px Inter,sans-serif;border:1px solid var(--edge);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--ink)}
+@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}.btns{grid-template-columns:repeat(4,minmax(0,1fr))}.map{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.key.b span{display:none}}
+@media(max-width:420px){.btn{font-size:12px;min-height:48px}.btn small{font-size:10px}}
+</style>
+
+<section class="band"><div class="wrap">
+  <h1>Velvet <span>Static</span></h1>
+  <p class="lede">The FM-1 drum firmware, running in your browser from the same C code that goes on the hardware. Eight FM drum tracks with shapeable distortion, steps up to 64 per track, chorus, ping-pong delay and gated reverb. Watch the boot, and keep an eye on the Usher.</p>
+
+  <div class="device">
+    <div class="top">
+      <div class="screen">
+        <canvas id="lcd" width="240" height="240" aria-label="FM-1 screen"></canvas>
+        <button class="power" id="power"><i>&#9211;</i>Power on<small>starts sound and the demo pattern</small></button>
+      </div>
+      <div class="ctl">
+        <div class="encs" id="encs"></div>
+        <label class="vol" for="vol">VOLUME<input id="vol" type="range" min="0" max="1023" value="880"></label>
+        <div class="btns" id="btns"></div>
+      </div>
+    </div>
+    <div class="keys" id="keys"></div>
+  </div>
+  <p class="note">Mouse: drag or scroll a knob; modifier buttons (SCL, LFO, ARP, EDIT, HOME) latch on click. Keyboard: <kbd>1</kbd>–<kbd>8</kbd> tracks, <kbd>9</kbd> <kbd>0</kbd> <kbd>-</kbd> fill, stutter, blast (hold), <kbd>Q</kbd>–<kbd>I</kbd> and <kbd>A</kbd>–<kbd>K</kbd> steps, <kbd>Space</kbd> play, arrows for track and page. SAVE keeps your work in this browser.</p>
+</div></section>
+
+<section class="band"><div class="wrap map">
+  <div><h2>Keys</h2><dl>
+    <dt>White keys</dt><dd>16 steps of the current page for the selected track</dd>
+    <dt>Black 1–8</dt><dd>Select track (KICK SNAR CLNG HATC HATO TOM CYMB STMP)</dd>
+    <dt>Black 9–11</dt><dd>Hold: FILL (ratchet everything), STUTTER (loop the step), BLAST (slam the drive)</dd>
+    <dt>REC</dt><dd>Live mode: black keys play drums and record when running</dd>
+  </dl></div>
+  <div><h2>Hold + key</h2><dl>
+    <dt>LFO + step</dt><dd>Accent</dd>
+    <dt>ARP + step</dt><dd>Ratchet 1–4 hits</dd>
+    <dt>SCL + step</dt><dd>Set track length (pages give up to 64)</dd>
+    <dt>HOME + step</dt><dd>Pattern 1–16, queued to the bar</dd>
+    <dt>EDIT + track</dt><dd>Mute; EDIT + OCT- clears, EDIT + OCT+ copies pattern</dd>
+  </dl></div>
+  <div><h2>Pages</h2><dl>
+    <dt>SEQ</dt><dd>Grid of all eight tracks; K1–K4 set drive, type, decay and tune of the selected track</dd>
+    <dt>ENV</dt><dd>Sound: BODY, SHAPE, FM, NOISE, HIT, DIRT, GRIT, SEND, OUT</dd>
+    <dt>SHAPE</dt><dd>HOLD (long sustained kicks), SUB, SNAP, RES</dd>
+    <dt>DIRT</dt><dd>Drive, type, SHAPE (per-type character), BIAS; the curve and type list are drawn live</dd>
+    <dt>GRIT</dt><dd>Bits, sample rate, tone, wet/dry mix</dd>
+    <dt>FX</dt><dd>CHORUS, DELAY, REVERB (with gate), M.DIRT, OUTPUT</dd>
+    <dt>GLO</dt><dd>Tempo, swing, length, pattern map</dd>
+  </dl></div>
+</div></section>
+
+<script>
+{
+const B64="__WASM_B64__";
+const BTN=[["OCT-","PAGE <",0],["OCT+","PAGE >",0],["FX","",0],["SCL","LENGTH",1],["ENV","SOUND",0],["LFO","ACCENT",1],["EDIT","MUTE/CLR",1],["GLO","GLOBAL",0],["HOME","PATTERN",1],["SAVE","",0],["ARP","RATCHET",1],["SEQ","GRID",0],["PLAY","",0],["REC","LIVE",0]];
+const ORDER=[12,13,11,4,2,7,9,0,1,3,5,10,6,8];
+const ENC=[["TRACK","select"],["TEMPO","bpm"],["K1",""],["K2",""],["K3",""],["K4",""],["PAGE","within view"]];
+const WHITE=[0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26],BLACK=[1,3,5,8,10,13,15,17,20,22,25];
+const BLABEL=["KICK","SNAR","CLNG","HATC","HATO","TOM","CYMB","STMP","FILL","STUT","BLST"];
+/* tapK/tapB hold every press for at least one frame, so a tap whose down and up
+   land inside the same frame still reaches the firmware as a press. */
+let ex=null,keys=0,btns=0,latch=0,tapK=0,tapB=0,enc=[0,0,0,0,0,0,0],encAngle=[0,0,0,0,0,0,0];
+const t0=performance.now(),now=()=>Math.floor(performance.now()-t0);
+const bytes=Uint8Array.from(atob(B64),c=>c.charCodeAt(0));
+WebAssembly.instantiate(bytes,{}).then(r=>{ex=r.instance.exports;window.__vs=ex;ex.vsw_init();restore();frame();});
+
+function restore(){try{const s=localStorage.getItem("velvet-static-state");if(!s)return;const d=Uint8Array.from(atob(s),c=>c.charCodeAt(0));if(d.length!==ex.vsw_state_size())return;new Uint8Array(ex.memory.buffer,ex.vsw_state_ptr(),d.length).set(d);ex.vsw_state_load();}catch(e){}}
+function persist(){try{const d=new Uint8Array(ex.memory.buffer,ex.vsw_state_ptr(),ex.vsw_state_size());let s="";for(let i=0;i<d.length;i++)s+=String.fromCharCode(d[i]);localStorage.setItem("velvet-static-state",btoa(s));}catch(e){}}
+
+/* buttons */
+const btnEls=[];const bwrap=document.getElementById("btns");
+ORDER.forEach(i=>{const [n,s,l]=BTN[i];const b=document.createElement("button");b.className="btn";b.innerHTML=n+(s?"<small>"+s+"</small>":"");b.setAttribute("aria-label",n+(s?" "+s:""));
+ if(l){b.addEventListener("click",()=>{latch^=1<<i;b.classList.toggle("latch",!!(latch>>i&1));});}
+ else{b.addEventListener("pointerdown",e=>{btns|=1<<i;tapB|=1<<i;b.classList.add("down");b.setPointerCapture(e.pointerId);});
+      const up=()=>{btns&=~(1<<i);b.classList.remove("down");};b.addEventListener("pointerup",up);b.addEventListener("pointercancel",up);}
+ btnEls[i]=b;bwrap.appendChild(b);});
+
+/* encoders */
+const ewrap=document.getElementById("encs");const knobEls=[];
+ENC.forEach(([n,s],i)=>{const d=document.createElement("div");d.className="enc";d.innerHTML='<div class="knob" role="slider" tabindex="0" aria-label="'+n+'"></div><b>'+n+'</b><em>'+(s||"&nbsp;")+'</em>';
+ const k=d.firstChild;knobEls[i]=k;let y=null;
+ const turn=n=>{enc[i]+=n;encAngle[i]+=n*18;k.style.setProperty("--a",encAngle[i]+"deg");};
+ d.addEventListener("pointerdown",e=>{y=e.clientY;d.setPointerCapture(e.pointerId);});
+ d.addEventListener("pointermove",e=>{if(y===null)return;const dy=y-e.clientY;if(Math.abs(dy)>=10){const n=Math.trunc(dy/10);turn(n);y-=n*10;}});
+ d.addEventListener("pointerup",()=>y=null);d.addEventListener("pointercancel",()=>y=null);
+ d.addEventListener("wheel",e=>{e.preventDefault();turn(e.deltaY<0?1:-1);},{passive:false});
+ k.addEventListener("keydown",e=>{if(e.key==="ArrowUp"||e.key==="ArrowRight"){turn(1);e.preventDefault();e.stopPropagation();}if(e.key==="ArrowDown"||e.key==="ArrowLeft"){turn(-1);e.preventDefault();e.stopPropagation();}});
+ ewrap.appendChild(d);});
+/* lay out 7 encoders as 4 + 3 with the page knob last */
+
+/* keyboard */
+const kwrap=document.getElementById("keys");const keyEls=[];
+function layoutKeys(){kwrap.innerHTML="";const W=kwrap.clientWidth,ww=W/16;
+ WHITE.forEach((k,i)=>{const e=document.createElement("button");e.className="key w";e.style.left=(i*ww)+"px";e.style.width=(ww-2)+"px";e.innerHTML='<span>'+(i+1)+'</span><i class="l"></i>';e.setAttribute("aria-label","step "+(i+1));bindKey(e,k);keyEls[k]=e;kwrap.appendChild(e);});
+ BLACK.forEach((k,j)=>{const wi=WHITE.findIndex(w=>w>k);const e=document.createElement("button");e.className="key b";const bw=ww*0.62;e.style.left=(wi*ww-bw/2-1)+"px";e.style.width=bw+"px";e.innerHTML='<span>'+BLABEL[j]+'</span><i class="l"></i>';e.setAttribute("aria-label",BLABEL[j]);bindKey(e,k);keyEls[k]=e;kwrap.appendChild(e);});}
+function bindKey(e,k){e.addEventListener("pointerdown",ev=>{keys|=1<<k;tapK|=1<<k;e.classList.add("down");e.setPointerCapture(ev.pointerId);});
+ const up=()=>{keys&=~(1<<k);e.classList.remove("down");};e.addEventListener("pointerup",up);e.addEventListener("pointercancel",up);}
+layoutKeys();new ResizeObserver(()=>layoutKeys()).observe(kwrap);
+
+/* computer keyboard */
+const KMAP={};"qwertyui".split("").forEach((c,i)=>KMAP[c]=WHITE[i]);"asdfghjk".split("").forEach((c,i)=>KMAP[c]=WHITE[8+i]);
+"12345678".split("").forEach((c,i)=>KMAP[c]=BLACK[i]);KMAP["9"]=BLACK[8];KMAP["0"]=BLACK[9];KMAP["-"]=BLACK[10];
+addEventListener("keydown",e=>{if(e.target.closest&&e.target.closest("input,.knob"))return;const c=e.key.toLowerCase();
+ if(c in KMAP){if(!e.repeat){keys|=1<<KMAP[c];tapK|=1<<KMAP[c];}e.preventDefault();}
+ else if(c===" "){if(!e.repeat){btns|=1<<12;tapB|=1<<12;}e.preventDefault();}
+ else if(e.key==="ArrowLeft"){btns|=1;tapB|=1;e.preventDefault();}else if(e.key==="ArrowRight"){btns|=2;tapB|=2;e.preventDefault();}
+ else if(e.key==="ArrowUp"){enc[0]-=1;e.preventDefault();}else if(e.key==="ArrowDown"){enc[0]+=1;e.preventDefault();}});
+addEventListener("keyup",e=>{const c=e.key.toLowerCase();if(c in KMAP)keys&=~(1<<KMAP[c]);else if(c===" ")btns&=~(1<<12);else if(e.key==="ArrowLeft")btns&=~1;else if(e.key==="ArrowRight")btns&=~2;});
+
+/* audio */
+let ac=null;const power=document.getElementById("power");
+power.addEventListener("click",()=>{if(!ex)return;try{try{ac=new AudioContext({sampleRate:44100});}catch(e){ac=new AudioContext();}
+ const sp=ac.createScriptProcessor(1024,0,2);
+ sp.onaudioprocess=ev=>{const L=ev.outputBuffer.getChannelData(0),R=ev.outputBuffer.getChannelData(1);
+  for(let o=0;o<1024;o+=128){const p=ex.vsw_render();const a=new Int32Array(ex.memory.buffer,p,256);for(let i=0;i<128;i++){L[o+i]=a[2*i]/8388608;R[o+i]=a[2*i+1]/8388608;}}};
+ sp.connect(ac.destination);ac.resume();power.hidden=true;tapB|=1<<12;window.focus();}catch(e){power.querySelector("small").textContent="Audio could not start in this browser";}});
+
+/* frame loop */
+const ctx=document.getElementById("lcd").getContext("2d");const img=ctx.createImageData(240,240);const vol=document.getElementById("vol");let ledTick=0;
+function frame(){const e=enc.slice();enc=[0,0,0,0,0,0,0];
+ const kk=keys|tapK,bb=btns|latch|tapB;tapK=0;tapB=0;
+ ex.vsw_update(kk>>>0,bb>>>0,e[0],e[1],e[2],e[3],e[4],e[5],e[6],+vol.value,now());
+ if(ex.vsw_saved_dirty())persist();
+ const p=ex.vsw_draw(now());img.data.set(new Uint8Array(ex.memory.buffer,p,240*240*4));ctx.putImageData(img,0,0);
+ if(++ledTick%3===0){const l=new Uint8Array(ex.memory.buffer,ex.vsw_leds(),41);
+  for(let i=0;i<14;i++)btnEls[i]&&btnEls[i].classList.toggle("lit",!!l[i]);
+  for(let k=0;k<27;k++)keyEls[k]&&keyEls[k].classList.toggle("lit",!!l[14+k]);}
+ requestAnimationFrame(frame);}
+}
+</script>

@@ -1,0 +1,144 @@
+# Builds the Velvet Static firmware (.fwsc) on GitHub's Windows machines and
+# publishes it to GitHub Pages, where the FM-1 emulator can open it:
+#   https://joakimeriksson.github.io/fm1-emu/?package=<pages-url>/velvet-static.fwsc&name=Velvet%20Static
+#
+# JieLi's 2.5.3 compiler comes from JieLi's own server, checked against a
+# fixed SHA-256 and unpacked with innoextract (the installer is never run).
+# fm1_open's Build.ps1 then checks every compiler file against its manifest.
+#
+# One-time setup for the emulator link: Settings -> Pages -> Source: GitHub Actions.
+name: Build firmware
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  JIELI_URL: https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe
+  JIELI_SHA256: 399bd518a28e47a7a0394506cebd5bf658748a58cd6b7c02512e24b4b88c5a5e
+  INNOEXTRACT_URL: https://constexpr.org/innoextract/files/innoextract-1.9-windows.zip
+  INNOEXTRACT_SHA256: 6989342c9b026a00a72a38f23b62a8e6a22cc5de69805cf47d68ac2fec993065
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache the compiler downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\downloads
+          key: jieli-2.5.3-${{ env.JIELI_SHA256 }}-innoextract-${{ env.INNOEXTRACT_SHA256 }}
+
+      - name: Get the JieLi 2.5.3 compiler
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dl = Join-Path $env:RUNNER_TEMP 'downloads'
+          New-Item -ItemType Directory -Force $dl | Out-Null
+          function Get-Checked($url, $name, $sha) {
+            $file = Join-Path $dl $name
+            if (!(Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $sha) {
+              Write-Host "Downloading $url"
+              Invoke-WebRequest $url -OutFile $file -MaximumRetryCount 3 -RetryIntervalSec 10
+            }
+            $got = (Get-FileHash $file -Algorithm SHA256).Hash
+            if ($got -ne $sha) { throw "$name has SHA-256 $got, expected $sha" }
+            return $file
+          }
+          $installer = Get-Checked $env:JIELI_URL 'jieli-2.5.3.exe' $env:JIELI_SHA256
+          $zip = Get-Checked $env:INNOEXTRACT_URL 'innoextract.zip' $env:INNOEXTRACT_SHA256
+          $tools = Join-Path $env:RUNNER_TEMP 'innoextract'
+          Expand-Archive $zip -DestinationPath $tools -Force
+          $out = Join-Path $env:RUNNER_TEMP 'jieli'
+          & (Join-Path $tools 'innoextract.exe') --silent --output-dir $out $installer
+          if ($LASTEXITCODE) { throw "innoextract failed ($LASTEXITCODE)" }
+          $tc = Join-Path $out 'C$\JL\pi32'
+          if (!(Test-Path (Join-Path $tc 'bin\clang.exe'))) { throw "clang.exe not found under $tc" }
+          & (Join-Path $tc 'bin\clang.exe') --version | Select-Object -First 1
+          "FM1_PI32_TOOLCHAIN=$tc" >> $env:GITHUB_ENV
+
+      - name: Assemble fm1_open + Velvet Static
+        shell: bash
+        run: tools/assemble_firmware.sh build/fm1-velvet-static
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location build/fm1-velvet-static
+          ./sdk/Build.ps1 -FirmwareOnly
+          if ($LASTEXITCODE) { throw "Build.ps1 failed ($LASTEXITCODE)" }
+
+      - name: Collect
+        id: collect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $b = 'build/fm1-velvet-static/build/dx7'
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "$b/generated/FM1_OFFICIAL_OPEN.fwsc" out/velvet-static.fwsc
+          foreach ($f in 'firmware-report.json','build-identity.json','sdk.map') {
+            if (Test-Path "$b/$f") { Copy-Item "$b/$f" out/ }
+          }
+          # Audio code must run from RAM. List library calls made from it so a
+          # Flash-resident helper (e.g. a soft divide) is easy to spot.
+          if (Test-Path "$b/sdk.map") {
+            $ram = Select-String -Path "$b/sdk.map" -Pattern 'volatile_ram_code.*vs_render' | Select-Object -First 3
+            "vs_render placement: $($ram -join ' | ')" | Tee-Object -FilePath out/ram-check.txt
+          }
+          $sha = (Get-FileHash out/velvet-static.fwsc -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item out/velvet-static.fwsc).Length
+          @("### Velvet Static", "", "| | |", "|---|---|", "| SHA-256 | ``$sha`` |", "| Size | $size bytes |") -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velvet-static-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
+
+  pages:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: site
+          merge-multiple: true
+      - name: Landing page with the emulator link
+        run: |
+          owner='${{ github.repository_owner }}'
+          repo='${{ github.event.repository.name }}'
+          base="https://${owner,,}.github.io/${repo}"
+          emu="https://joakimeriksson.github.io/fm1-emu/?package=${base}/velvet-static.fwsc&name=Velvet%20Static&mhz=100"
+          sha=$(sha256sum site/velvet-static.fwsc | cut -d' ' -f1)
+          cat > site/index.html <<HTML
+          <!doctype html><meta charset="utf-8"><title>Velvet Static</title>
+          <style>body{background:#070506;color:#e8dcc0;font:16px/1.5 system-ui;max-width:40em;margin:3em auto;padding:0 16px}a{color:#eb1e28}</style>
+          <h1>Velvet Static</h1>
+          <p><a href="${emu}">Run it in the FM-1 emulator</a></p>
+          <p><a href="velvet-static.fwsc">Download velvet-static.fwsc</a> (build ${GITHUB_SHA:0:12}, SHA-256 <code>${sha}</code>)</p>
+          HTML
+          echo "Emulator: ${emu}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

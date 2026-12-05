@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Velvet Static: FM-1 device glue. Replaces fm1_open's app/screen.c.
+ *
+ * The SDK's main loop calls groove_screen_init() once and
+ * groove_screen_control() repeatedly from the control task. This file:
+ *   - reads the panel and feeds the platform-neutral UI (velvet/vs_ui.c)
+ *   - streams the palette framebuffer to the LCD in 16-row DMA bands
+ *   - drives the panel LEDs
+ *   - stores the kit + patterns in user Flash (A/B slots, CRC, sequence)
+ *   - takes MIDI notes/transport from midi_router.c
+ * Audio: board/audio.c calls vs_render() in place of fm1_engine_render(). */
+#include <string.h>
+#include "fm1.h"
+#include "fm1_engine_control.h"
+#include "instrument.h"
+#include "velvet/vs_engine.h"
+#include "velvet/vs_ui.h"
+#include "velvet/vs_gfx.h"
+
+/* ---------------- Flash storage ----------------
+ * Velvet Static has no use for the stock sample bank, so its first sectors
+ * hold two save slots. Uploading samples with the M-VAVE workbench while this
+ * firmware is installed overwrites them (the CRC then rejects the slot and the
+ * default kit loads). */
+#define VS_FLASH_BASE   ((uint32_t)GROOVE_SAMPLE_OFFSET)
+#define VS_SLOT_SECTORS 3u
+#define VS_SLOT_BYTES   (VS_SLOT_SECTORS * FM1_FLASH_SECTOR_BYTES)
+#define VS_MAGIC        0x54564c56u   /* "VLVT" */
+#define VS_VERSION      3u   /* 3: 36 sound params (SHAPE page) */
+
+struct vs_header { uint32_t magic, version, sequence, size, crc; };
+_Static_assert(sizeof(struct vs_header) + sizeof(struct vs_state) <= VS_SLOT_BYTES, "save slot too small");
+
+static struct vs_state save_buffer;
+static uint32_t save_sequence;
+
+static int slot_read(unsigned slot, struct vs_header *h, struct vs_state *s)
+{
+    uint32_t at = VS_FLASH_BASE + slot * VS_SLOT_BYTES;
+    if (fm1_flash_read(at, h, sizeof *h) != FM1_FLASH_OK) return -1;
+    if (h->magic != VS_MAGIC || h->version != VS_VERSION || h->size != sizeof *s) return -1;
+    if (fm1_flash_read(at + sizeof *h, s, sizeof *s) != FM1_FLASH_OK) return -1;
+    if (vs_crc32(s, sizeof *s) != h->crc || !vs_state_valid(s)) return -1;
+    return 0;
+}
+
+static void storage_load(void)
+{
+    struct vs_header h[2];
+    int ok0 = slot_read(0, &h[0], &save_buffer) == 0;
+    uint32_t seq0 = ok0 ? h[0].sequence : 0;
+    struct vs_state *s = vs_state();
+    if (ok0) *s = save_buffer;
+    int ok1 = slot_read(1, &h[1], &save_buffer) == 0;
+    if (ok1 && (!ok0 || (int32_t)(h[1].sequence - seq0) > 0)) { *s = save_buffer; save_sequence = h[1].sequence; }
+    else save_sequence = seq0;
+    if (ok0 || ok1) vs_engine_apply_all();
+}
+
+static int storage_save(void)
+{
+    if (fm1_flash_size() < VS_FLASH_BASE + 2u * VS_SLOT_BYTES) return -1;
+    save_buffer = *vs_state();                 /* stable copy: the audio side may change "current" */
+    unsigned slot = (save_sequence + 1u) & 1u; /* alternate: the other slot survives a power cut */
+    uint32_t at = VS_FLASH_BASE + slot * VS_SLOT_BYTES;
+    for (unsigned k = 0; k < VS_SLOT_SECTORS; ++k)
+        if (fm1_flash_erase(at + k * FM1_FLASH_SECTOR_BYTES) != FM1_FLASH_OK) return -1;
+    struct vs_header h = { 0xffffffffu, VS_VERSION, save_sequence + 1u, sizeof save_buffer,
+                           vs_crc32(&save_buffer, sizeof save_buffer) };
+    if (fm1_flash_write(at + sizeof h, &save_buffer, sizeof save_buffer) != FM1_FLASH_OK) return -1;
+    if (fm1_flash_write(at, &h, sizeof h) != FM1_FLASH_OK) return -1;
+    uint32_t magic = VS_MAGIC;                 /* commit last */
+    if (fm1_flash_write(at, &magic, sizeof magic) != FM1_FLASH_OK) return -1;
+    save_sequence = h.sequence;
+    return 0;
+}
+
+/* ---------------- MIDI (routing task) ----------------
+ * Notes 36..43 on any channel play tracks 1..8. Start/Continue/Stop and MMC
+ * drive the transport. External clock sync is not implemented yet. */
+void vs_device_midi(const uint8_t *m, size_t n)
+{
+    if (!m || !n) return;
+    uint8_t status = m[0];
+    if (status == 0xfa || status == 0xfb) { vs_transport(1); return; }
+    if (status == 0xfc) { vs_transport(0); return; }
+    if ((status & 0xf0) == 0x90 && n >= 3 && m[2]) {
+        unsigned note = m[1];
+        if (note >= 36 && note < 36 + VS_TRACKS) vs_trigger_midi(note - 36, m[2]);
+    }
+}
+
+void groove_screen_mmc(unsigned command)
+{
+    if (command == 1) vs_transport(0);           /* MMC stop */
+    else if (command == 2 || command == 3) vs_transport(1); /* play / deferred play */
+}
+void groove_screen_tap(uint32_t now) { (void)now; }
+
+/* ---------------- LCD streaming ---------------- */
+#define BAND_ROWS 16u
+_Static_assert(FM1_SCREEN_WIDTH * BAND_ROWS <= FM1_SCREEN_DMA_PIXELS, "band too large");
+static uint16_t band_buf[2][FM1_SCREEN_WIDTH * BAND_ROWS] __attribute__((aligned(4)));
+static int band_next = -1;          /* next band to send, -1 when idle */
+static unsigned band_which;
+static uint32_t frame_at;
+
+static void band_fill(uint16_t *buf, unsigned band)
+{
+    for (unsigned r = 0; r < BAND_ROWS; ++r)
+        vs_gfx_row_rgb565((int)(band * BAND_ROWS + r), &buf[r * FM1_SCREEN_WIDTH]);
+}
+
+static void lcd_pump(uint32_t now)
+{
+    if (band_next < 0) {
+        if (now - frame_at < 40u) return;      /* ~25 fps ceiling */
+        frame_at = now;
+        vs_ui_draw(now);
+        band_next = 0;
+    }
+    /* Submit as many bands as the DMA accepts this call. */
+    while (band_next >= 0) {
+        int pending = fm1_screen_pending();
+        if (pending > 0) return;              /* still busy: come back next call */
+        uint16_t *buf = band_buf[band_which];
+        band_fill(buf, (unsigned)band_next);
+        int r = fm1_screen_submit(0, (unsigned)band_next * BAND_ROWS, FM1_SCREEN_WIDTH, BAND_ROWS,
+                                  buf, FM1_SCREEN_WIDTH * BAND_ROWS);
+        if (r == 1) return;                   /* busy, buffer untouched: retry later */
+        if (r < 0) { band_next = -1; return; }/* transport error: drop this frame */
+        band_which ^= 1u;
+        if (++band_next >= (int)(FM1_SCREEN_HEIGHT / BAND_ROWS)) band_next = -1;
+    }
+}
+
+/* ---------------- LEDs ---------------- */
+static uint8_t led_shown[41];
+static void leds_update(void)
+{
+    uint8_t want[41];
+    vs_ui_leds(want);
+    for (unsigned i = 0; i < 41; ++i)
+        if (want[i] != led_shown[i]) { fm1_led_set(i, want[i]); led_shown[i] = want[i]; }
+}
+
+/* ---------------- Health ---------------- */
+static uint32_t health_at, overruns_seen;
+static void health_check(uint32_t now)
+{
+    if (now - health_at < 500u) return;
+    health_at = now;
+    struct fm1_audio_stats a;
+    fm1_audio_stats_read(&a);
+    if (a.overruns != overruns_seen) {
+        overruns_seen = a.overruns;
+        vs_ui_notice("AUDIO OVERLOAD", now, 1500);
+    }
+}
+
+/* ---------------- SDK entry points ---------------- */
+void groove_screen_init(void)
+{
+    fm1_controls_init();
+    for (unsigned key = 0; key < 41; ++key) fm1_led_set(key, 0);
+    memset(led_shown, 0, sizeof led_shown);
+    fm1_screen_init();
+    vs_engine_init();
+    storage_load();
+    static const struct vs_ui_hooks hooks = { storage_save };
+    vs_ui_init(&hooks);
+    struct fm1_audio_stats a;
+    fm1_audio_stats_read(&a);
+    overruns_seen = a.overruns;
+    health_at = frame_at = fm1_millis();
+    band_next = -1;
+}
+
+void groove_screen_control(void)
+{
+    struct fm1_controls c;
+    fm1_controls_read(&c);
+    struct vs_input in;
+    in.keys = c.keys;
+    in.buttons = c.buttons;
+    for (unsigned i = 0; i < 7; ++i) in.enc[i] = c.encoders[i];
+    in.knob = c.knob;
+    uint32_t now = fm1_millis();
+    vs_ui_update(&in, now);
+    leds_update();
+    health_check(now);
+    lcd_pump(now);
+}

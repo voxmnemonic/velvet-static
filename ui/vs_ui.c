@@ -1,0 +1,829 @@
+/* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
+ * Velvet Static: panel logic and screens.
+ * Look: oxblood velvet curtains, scanlines and static, bone-white type. */
+#include "vs_ui.h"
+#include "vs_gfx.h"
+#include "../engine/vs_engine.h"
+
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO };
+
+static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
+static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
+#define N_SOUND 9
+#define N_FX 5
+static const char *const sound_pages[N_SOUND] = { "BODY", "SHAPE", "FM", "NOISE", "HIT", "DIRT", "GRIT", "SEND", "OUT" };
+static const char *const fx_pages[N_FX] = { "CHORUS", "DELAY", "REVERB", "M.DIRT", "OUTPUT" };
+
+/* The Usher's lines: all original. Up to three lines of 23 characters. */
+static const char *const usher_lines[] = {
+    "THE KICK REMEMBERS\nWHAT THE SNARE FORGOT.",
+    "EVERY LOOP IS A DOOR.\nSOME OPEN INWARD.",
+    "STATIC IS APPLAUSE\nFROM VERY FAR AWAY.",
+    "THE METRONOME NEVER\nSLEEPS. NOR WILL YOU.",
+    "I HEARD YOUR HATS\nFROM THE OTHER SIDE\nOF THE CURTAIN.",
+    "DISTORTION IS HONESTY,\nTURNED UP.",
+    "COUNT TO THIRTY-FOUR.\nTHEN COUNT AGAIN.",
+    "THE MACHINE DREAMS\nIN SQUARE WAVES.",
+    "SOMETHING IN THE\nREVERB IS LISTENING.",
+    "THE FEEDBACK IS HUNGRY.\nDO NOT FEED IT.",
+    "VELVET HIDES\nTHE WIRING.",
+    "THE CYMBAL ALREADY\nKNOWS HOW THIS ENDS.",
+    "TURN IT UP UNTIL\nTHE ROOM ANSWERS.",
+    "SWING IS A RUMOR THE\nGRID TELLS ABOUT\nITSELF.",
+    "EVERY REST IS A HIT\nWAITING ITS TURN.",
+    "THE SIXTEENTH STEP\nIS WHERE THEY KEEP\nTHE SECRETS.",
+    "FOLD IT AGAIN.\nIT LIKES THAT.",
+    "BITS FALL OFF THE\nSOUND LIKE OLD PAINT.",
+    "THE SNARE HAS A\nSECOND SHADOW.",
+    "KEEP TIME.\nTIME WILL NOT\nKEEP YOU.",
+    "ALL GRIDS LEAD\nBACK HERE.",
+    "THE TOM IS LATE\nON PURPOSE.",
+};
+#define N_LINES ((int)(sizeof usher_lines / sizeof usher_lines[0]))
+
+static struct {
+    int view, sound_page, fx_page, step_page, track, live;
+    uint32_t prev_keys, prev_buttons;
+    int knob_last, knob_init;
+    char notice[32]; uint32_t notice_until;
+    uint32_t boot_start, frame;
+    struct vs_ui_hooks hooks;
+    /* home-screen flavor */
+    const char *line; uint32_t line_at; int line_next;
+    uint32_t saved_at, stopped_at, seam_until, moth_at;
+    unsigned perf; int was_running, ever_played;
+} ui;
+
+/* Boot fire: half-resolution heat field, 0..15 */
+#define FIRE_W 120
+#define FIRE_H 120
+static uint8_t fire[FIRE_W * FIRE_H];
+static uint32_t fire_step_at;
+
+/* ------------------------------------------------------------------ */
+static void scopy(char *d, const char *s, int max) { int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; ++i; } d[i] = 0; }
+static int slen(const char *s) { int n = 0; while (s[n]) ++n; return n; }
+static void sint(char *o, int v, int width)
+{
+    char t[12]; int n = 0; unsigned u = (unsigned)(v < 0 ? -v : v);
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    while (n < width) t[n++] = '0';
+    int k = 0; if (v < 0) o[k++] = '-';
+    while (n) o[k++] = t[--n];
+    o[k] = 0;
+}
+static void scat(char *d, const char *s, int max) { int n = slen(d); scopy(d + n, s, max - n); }
+
+void vs_ui_notice(const char *text, uint32_t now, uint32_t ms)
+{
+    scopy(ui.notice, text, sizeof ui.notice);
+    ui.notice_until = now + ms;
+}
+
+void vs_ui_init(const struct vs_ui_hooks *hooks)
+{
+    ui.view = VIEW_BOOT;
+    ui.track = 0;
+    if (hooks) ui.hooks = *hooks;
+    ui.boot_start = 0xffffffffu;
+}
+
+static struct vs_pattern *pat(void) { struct vs_state *s = vs_state(); return &s->pattern[s->current]; }
+static int track_len(int t) { int l = pat()->length[t]; return l ? l : 16; }
+
+/* Stepped parameters move one option per detent. */
+static int param_step(int p)
+{
+    switch (p) {
+    case VS_DTYPE: return 22;
+    case VS_RATIO: return 8;
+    case VS_CHOKE: return 32;
+    case VS_NZTYPE: return 43;
+    default: return 1;
+    }
+}
+static int mparam_step(int p)
+{
+    switch (p) {
+    case VS_M_DTYPE: return 22;
+    case VS_M_DLTIME: return 11;
+    default: return 1;
+    }
+}
+static int snap(int v, int step) { return step > 1 ? (v / step) * step + step / 2 : v; }
+
+/* GLO page and SEQ-page knobs: TEMPO, SWING, LENGTH, PATTERN */
+static void glo_edit(int k, int d, uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    char b[24];
+    switch (k) {
+    case 0: vs_mparam_set(VS_M_TEMPO, s->mparam[VS_M_TEMPO] + d); break;
+    case 1: vs_mparam_set(VS_M_SWING, s->mparam[VS_M_SWING] + d); break;
+    case 2: {
+        int l = track_len(ui.track) + d; if (l < 1) l = 1; if (l > VS_MAX_STEPS) l = VS_MAX_STEPS;
+        pat()->length[ui.track] = (uint8_t)l;
+        break;
+    }
+    case 3: {
+        int target = (vs_pattern_pending() != 0xff ? (int)vs_pattern_pending() : s->current) + (d > 0 ? 1 : -1);
+        if (target < 0) target = 0;
+        if (target >= VS_PATTERNS) target = VS_PATTERNS - 1;
+        vs_pattern_select((unsigned)target);
+        scopy(b, vs_running() ? "QUEUED PATTERN " : "PATTERN ", sizeof b);
+        char n[4]; sint(n, target + 1, 2); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 900);
+        break;
+    }
+    }
+}
+
+static void step_press(int i, uint32_t held, uint32_t now)
+{
+    struct vs_pattern *p = pat();
+    int t = ui.track, s = ui.step_page * 16 + i;
+    if (held & (1u << VS_B_HOME)) {           /* HOME + key: pattern */
+        vs_pattern_select((unsigned)i);
+        char b[24]; scopy(b, vs_running() ? "QUEUED PATTERN " : "PATTERN ", sizeof b);
+        char n[4]; sint(n, i + 1, 2); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 900);
+        return;
+    }
+    if (held & (1u << VS_B_SCL)) {            /* SCL + key: length */
+        p->length[t] = (uint8_t)(s + 1);
+        char b[24]; scopy(b, "LENGTH ", sizeof b); char n[4]; sint(n, s + 1, 1); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 900);
+        return;
+    }
+    if (s >= track_len(t)) { vs_ui_notice("PAST TRACK LENGTH", now, 900); return; }
+    uint8_t v = p->steps[t][s];
+    if (held & (1u << VS_B_LFO)) {            /* LFO + key: accent */
+        v = (uint8_t)((v & VS_STEP_ACCENT) ? (v & ~VS_STEP_ACCENT) : (v | VS_STEP_ACCENT | VS_STEP_ON));
+    } else if (held & (1u << VS_B_ARP)) {     /* ARP + key: ratchet 1..4 */
+        unsigned r = ((v >> 2) & 3u) + 1u; if (!(v & VS_STEP_ON)) r = 0;
+        v = (uint8_t)((v & ~VS_STEP_RATCHET) | VS_STEP_ON | ((r & 3u) << 2));
+        char b[16]; scopy(b, "RATCHET X", sizeof b); char n[3]; sint(n, (int)(r & 3u) + 1, 1); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 700);
+    } else {
+        v = (v & VS_STEP_ON) ? 0 : VS_STEP_ON;
+    }
+    p->steps[t][s] = v;
+}
+
+void vs_ui_update(const struct vs_input *in, uint32_t now)
+{
+    struct vs_state *st = vs_state();
+    if (ui.boot_start == 0xffffffffu) ui.boot_start = now;
+    uint32_t held = in->buttons, press = in->buttons & ~ui.prev_buttons;
+    uint32_t kpress = in->keys & ~ui.prev_keys;
+    ui.prev_buttons = in->buttons; ui.prev_keys = in->keys;
+
+    if (ui.view == VIEW_BOOT) {
+        if (now - ui.boot_start > 4200u || press || kpress) ui.view = VIEW_SEQ;
+        if (!press && !kpress) return;
+    }
+
+    /* --- buttons --- */
+    if (press & (1u << VS_B_PLAY)) vs_transport(!vs_running());
+    if (press & (1u << VS_B_REC)) {
+        ui.live = !ui.live;
+        vs_ui_notice(ui.live ? "LIVE: BLACK KEYS PLAY" : "LIVE OFF", now, 1100);
+    }
+    if (press & (1u << VS_B_SEQ)) ui.view = VIEW_SEQ;
+    if (press & (1u << VS_B_ENV)) {
+        if (ui.view == VIEW_SOUND) ui.sound_page = (ui.sound_page + 1) % N_SOUND;
+        ui.view = VIEW_SOUND;
+    }
+    if (press & (1u << VS_B_FX)) {
+        if (ui.view == VIEW_FX) ui.fx_page = (ui.fx_page + 1) % N_FX;
+        ui.view = VIEW_FX;
+    }
+    if (press & (1u << VS_B_GLO)) ui.view = VIEW_GLO;
+    if (press & (1u << VS_B_OCT_DOWN)) {
+        if (held & (1u << VS_B_EDIT)) {
+            for (int s = 0; s < VS_MAX_STEPS; ++s) pat()->steps[ui.track][s] = 0;
+            vs_ui_notice("TRACK CLEARED", now, 1000);
+        } else if (ui.step_page > 0) --ui.step_page;
+    }
+    if (press & (1u << VS_B_OCT_UP)) {
+        if (held & (1u << VS_B_EDIT)) {
+            int next = (st->current + 1) % VS_PATTERNS;
+            st->pattern[next] = st->pattern[st->current];
+            char b[24]; scopy(b, "COPIED TO ", sizeof b); char n[4]; sint(n, next + 1, 2); scat(b, n, sizeof b);
+            vs_ui_notice(b, now, 1100);
+        } else if (ui.step_page < 3) ++ui.step_page;
+    }
+    if (press & (1u << VS_B_SAVE)) {
+        int r = ui.hooks.save ? ui.hooks.save() : -1;
+        vs_ui_notice(r == 0 ? "SAVED TO FLASH" : "SAVE FAILED", now, 1400);
+        if (r == 0) ui.saved_at = now;
+    }
+
+    /* --- black keys: tracks and performance macros --- */
+    for (int b = 0; b < 8; ++b) {
+        if (!(kpress >> black_keys[b] & 1u)) continue;
+        if (held & (1u << VS_B_EDIT)) {
+            st->mute ^= (uint8_t)(1u << b);
+            continue;
+        }
+        ui.track = b;
+        if (ui.live) {
+            int acc = (held & (1u << VS_B_LFO)) != 0;
+            vs_trigger((unsigned)b, acc ? 127 : 100);
+            if (vs_running()) vs_record_hit((unsigned)b, (unsigned)acc);
+        }
+    }
+    unsigned perf = 0;
+    if (in->keys >> black_keys[8] & 1u) perf |= VS_PERF_FILL;
+    if (in->keys >> black_keys[9] & 1u) perf |= VS_PERF_STUTTER;
+    if (in->keys >> black_keys[10] & 1u) perf |= VS_PERF_BLAST;
+    vs_perf(perf);
+    if (perf == 7u && ui.perf != 7u) ui.seam_until = now + 2500u;   /* easter egg */
+    ui.perf = perf;
+
+    /* --- white keys: steps --- */
+    for (int i = 0; i < 16; ++i)
+        if (kpress >> white_keys[i] & 1u) step_press(i, held, now);
+
+    /* --- encoders --- */
+    if (in->enc[0]) {
+        ui.track = (ui.track + (in->enc[0] > 0 ? 1 : -1) + VS_TRACKS) % VS_TRACKS;
+    }
+    if (in->enc[1]) vs_mparam_set(VS_M_TEMPO, st->mparam[VS_M_TEMPO] + in->enc[1]);
+    if (in->enc[6]) {
+        int d = in->enc[6] > 0 ? 1 : -1;
+        if (ui.view == VIEW_SOUND) ui.sound_page = (ui.sound_page + d + N_SOUND) % N_SOUND;
+        else if (ui.view == VIEW_FX) ui.fx_page = (ui.fx_page + d + N_FX) % N_FX;
+        else { ui.step_page += d; if (ui.step_page < 0) ui.step_page = 0; if (ui.step_page > 3) ui.step_page = 3; }
+    }
+    for (int k = 0; k < 4; ++k) {
+        int d = in->enc[2 + k];
+        if (!d) continue;
+        if (d > 2 || d < -2) d *= 2;
+        if (ui.view == VIEW_SOUND) {
+            int p = ui.sound_page * 4 + k, step = param_step(p);
+            int v = st->param[ui.track][p];
+            v = step > 1 ? snap(v, step) + (d > 0 ? step : -step) : v + d;
+            vs_param_set((unsigned)ui.track, (unsigned)p, v);
+        } else if (ui.view == VIEW_FX) {
+            int p = ui.fx_page * 4 + k, step = mparam_step(p);
+            int v = st->mparam[p];
+            v = step > 1 ? snap(v, step) + (d > 0 ? step : -step) : v + d;
+            vs_mparam_set((unsigned)p, v);
+        } else if (ui.view == VIEW_GLO) {
+            glo_edit(k, d, now);
+        } else {                                   /* SEQ: quick sound shaping */
+            static const uint8_t quick[4] = { VS_DRIVE, VS_DTYPE, VS_DECAY, VS_TUNE };
+            int p = quick[k], step = param_step(p);
+            int v = st->param[ui.track][p];
+            v = step > 1 ? snap(v, step) + (d > 0 ? step : -step) : v + d;
+            vs_param_set((unsigned)ui.track, (unsigned)p, v);
+        }
+    }
+
+    /* --- volume knob drives master OUT once it moves --- */
+    int kn = in->knob;
+    if (!ui.knob_init) { ui.knob_last = kn; ui.knob_init = 1; }
+    int dk = kn - ui.knob_last; if (dk < 0) dk = -dk;
+    if (dk > 12) {
+        ui.knob_last = kn;
+        vs_mparam_set(VS_M_OUT, kn * 127 / 1023);
+        char b[16]; scopy(b, "OUT ", sizeof b); char n[4]; sint(n, kn * 127 / 1023, 1); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 800);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Drawing                                                             */
+/* ------------------------------------------------------------------ */
+#define CX0 14
+#define CX1 226
+
+/* Velvet curtain: vertical folds with a slow sway, darker toward the hem. */
+static int bleached;   /* tempo 66: the room changes */
+static void curtain(int x0, int w, int y0, int y1, int sway, int seed)
+{
+    for (int y = y0; y < y1; ++y) {
+        int ripple = vs_gfx_isin(y * 2 + sway) / 32;
+        for (int x = x0; x < x0 + w; ++x) {
+            int f = vs_gfx_isin((x + ripple + seed) * 21) + vs_gfx_isin((x + seed) * 9 + 40) / 2; /* -190..190 */
+            int shade = 5 + f / 40;                       /* ~0..10 */
+            if (y > y1 - 20) shade -= (y - (y1 - 20)) / 5;
+            if (shade < 1) shade = 1;
+            if (shade > 10) shade = 10;
+            vs_fb[y * VS_W + x] = bleached ? (uint8_t)(shade < 4 ? C_BLACK : shade < 6 ? C_S1 : shade < 8 ? C_B1 : C_B2)
+                                           : (uint8_t)(C_V1 + shade - 1);
+        }
+    }
+}
+
+static void valance(uint32_t now)
+{
+    for (int x = 0; x < VS_W; ++x) {
+        int bump = vs_gfx_isin((x * 128 / 40) & 127);          /* 0..127 scallop */
+        int edge = 13 + bump * 6 / 127;
+        int pleat = vs_gfx_isin(x * 26 + (int)(now / 40)) / 30; /* -4..4 */
+        for (int y = 0; y <= edge; ++y) {
+            int shade = 6 + pleat - (y < 2 ? 2 : 0) - (edge - y < 2 ? 1 : 0);
+            if (shade < 1) shade = 1;
+            if (shade > 10) shade = 10;
+            vs_fb[y * VS_W + x] = (uint8_t)(C_V1 + shade - 1);
+        }
+        vs_gfx_pixel(x, edge + 1, (x % 40 == 20) ? C_B2 : C_V2);
+        if (x % 40 == 20) { vs_gfx_vline(x, edge + 1, 3, C_B1); vs_gfx_pixel(x, edge + 4, C_B2); }
+    }
+}
+
+static void static_noise(int x0, int y0, int w, int h, int density)
+{
+    for (int i = 0; i < density; ++i) {
+        uint32_t r = vs_gfx_rand();
+        int x = x0 + (int)(r % (uint32_t)w), y = y0 + (int)((r >> 12) % (uint32_t)h);
+        uint8_t c = (r >> 28) < 11 ? C_S1 : ((r >> 28) < 15 ? C_S2 : C_S3);
+        vs_fb[y * VS_W + x] = c;
+    }
+}
+
+static void tear(int y0, int h)
+{
+    if (vs_gfx_rand() % 45u) return;
+    int y = y0 + (int)(vs_gfx_rand() % (uint32_t)h);
+    for (int x = CX0; x < CX1; ++x) {
+        uint32_t r = vs_gfx_rand();
+        vs_fb[y * VS_W + x] = (uint8_t)(r & 1 ? C_S2 : (r & 2 ? C_S3 : C_S1));
+    }
+}
+
+static void header(uint32_t now)
+{
+    valance(now);
+    vs_gfx_text(8, 3, "VELVET STATIC", C_B4, 1);
+    struct vs_state *s = vs_state();
+    char b[16]; sint(b, s->mparam[VS_M_TEMPO], 1); scat(b, " BPM", sizeof b);
+    int w = vs_gfx_text_width(b, 1);
+    vs_gfx_text(VS_W - 8 - w, 3, b, C_B3, 1);
+    /* transport glyph: a small eye that opens while running */
+    int ex = VS_W - 8 - w - 16, ey = 6;
+    if (vs_running()) {
+        int blink = (now / 120) % 16 == 0;
+        vs_gfx_hline(ex - 4, ey, 9, C_B3);
+        if (!blink) { vs_gfx_rect(ex - 2, ey - 2, 5, 5, C_B4); vs_gfx_rect(ex - 1, ey - 1, 3, 3, C_RED); vs_gfx_pixel(ex, ey, C_BLACK); }
+    } else {
+        vs_gfx_hline(ex - 4, ey, 9, C_V6);
+    }
+}
+
+static void footer(uint32_t now, const char *hint)
+{
+    vs_gfx_rect(0, 222, VS_W, 18, C_BLACK);
+    vs_gfx_hline(0, 222, VS_W, C_V3);
+    const char *t = hint;
+    uint8_t col = C_B2;
+    if ((int32_t)(ui.notice_until - now) > 0) { t = ui.notice; col = C_B4; }
+    vs_gfx_text_center(VS_W / 2, 228, t, col, 1);
+    if (ui.live) { vs_gfx_rect(4, 227, 9, 9, C_RED); vs_gfx_text(16, 228, "LIVE", C_RED, 1); }
+}
+
+static void frame_base(uint32_t now)
+{
+    vs_gfx_clear(C_VOID);
+    static_noise(CX0, 20, CX1 - CX0, 200, 260);
+    int sway = (int)(now / 30);
+    curtain(0, CX0, 0, 222, sway, 0);
+    curtain(CX1, VS_W - CX1, 0, 222, sway + 90, 7);
+    /* inner shadow at the curtain edges */
+    vs_gfx_vline(CX0, 18, 204, C_BLACK); vs_gfx_vline(CX1 - 1, 18, 204, C_BLACK);
+    header(now);
+}
+
+/* --- The Usher: an original hooded figure who comments on the music --- */
+static void usher_portrait(int x0, int y0, uint32_t now, int turned, int asleep, int speaking)
+{
+    const int W = 44, H = 48, cx = x0 + W / 2;
+    vs_gfx_rect(x0, y0, W, H, C_BLACK);
+    static_noise(x0, y0, W, H, 40);
+    for (int y = 0; y < H; ++y) {
+        int hw = y < 22 ? 18 * vs_gfx_isin(y * 64 / 22) / 127 + 2 : 20 + (y - 22) / 4;
+        if (hw > W / 2) hw = W / 2;
+        for (int x = -hw; x < hw; ++x) {
+            int f = vs_gfx_isin((x + 40) * 22 + y * 2) / 42;   /* fold shading */
+            int shade = 4 + f - (y < 3 ? 2 : 0) + (y > H - 8 ? -1 : 0);
+            if (shade < 1) shade = 1;
+            if (shade > 8) shade = 8;
+            vs_gfx_pixel(cx + x, y0 + y, (uint8_t)(C_V1 + shade - 1));
+        }
+    }
+    if (turned) {                       /* the back of the hood: a seam, no face */
+        vs_gfx_vline(cx, y0 + 4, H - 10, C_V1);
+        return;
+    }
+    /* face opening: black oval full of static */
+    for (int y = -13; y <= 13; ++y)
+        for (int x = -9; x <= 9; ++x)
+            if (x * x * 169 + y * y * 81 <= 169 * 81 && y0 + 25 + y < y0 + H) {
+                uint32_t r = vs_gfx_rand();
+                uint8_t c = C_BLACK;
+                if ((r & 15u) < (speaking ? 4u : 1u)) c = (r >> 8 & 1u) ? C_S1 : C_S2;
+                vs_gfx_pixel(cx + x, y0 + 25 + y, c);
+            }
+    int kick = (int)vs_track_activity(0);
+    int blink = (now % 5200u) < 130u;
+    int ey = y0 + 22;
+    if (asleep || blink) {
+        vs_gfx_hline(cx - 6, ey + 1, 3, C_V5); vs_gfx_hline(cx + 3, ey + 1, 3, C_V5);
+    } else {
+        uint8_t eye = kick > 190 ? C_FLASH : (kick > 90 ? C_RED : C_V8);
+        if (kick > 190) { vs_gfx_rect(cx - 7, ey - 1, 5, 4, C_V10); vs_gfx_rect(cx + 2, ey - 1, 5, 4, C_V10); }
+        vs_gfx_rect(cx - 6, ey, 3, 2, eye); vs_gfx_rect(cx + 3, ey, 3, 2, eye);
+    }
+}
+
+static void moth(int x0, int y0, int w, int h, uint32_t now)
+{
+    uint32_t t = now - ui.moth_at;
+    if (t > 7000u) return;
+    int x = x0 + w - (int)(t * (uint32_t)w / 7000u);
+    int y = y0 + h / 2 + vs_gfx_isin((int)(t / 9u)) * (h / 3) / 127;
+    int flap = (t / 70u) & 1u;
+    vs_gfx_rect(x, y, 2, 3, C_B2);
+    vs_gfx_rect(x - 3, y - (flap ? 2 : 0), 3, flap ? 3 : 2, C_B1);
+    vs_gfx_rect(x + 2, y - (flap ? 2 : 0), 3, flap ? 3 : 2, C_B1);
+}
+
+static const char *usher_say(uint32_t now, int *speaking)
+{
+    struct vs_state *s = vs_state();
+    *speaking = 1;
+    if ((int32_t)(ui.seam_until - now) > 0) return "YOU FOUND THE SEAM.";
+    if (ui.perf & VS_PERF_BLAST) return "YES.\nLOUDER.";
+    if (ui.perf & VS_PERF_STUTTER) return "AGAIN. AGAIN.\nAGAIN. AGAIN.";
+    if (ui.perf & VS_PERF_FILL) return "EVERYTHING\nAT ONCE.";
+    if (ui.saved_at && now - ui.saved_at < 4000u) return "IT WILL REMEMBER.";
+    if (s->current == 12) return "NOT THIS ONE.";
+    if (s->mparam[VS_M_TEMPO] == 66) return "THE ROOM\nHAS CHANGED.";
+    if (!vs_running()) {
+        if (now - ui.stopped_at > 120000u) { *speaking = 0; return "Z Z Z"; }
+        if (!ui.ever_played) return "WAKE THE MACHINE.\nPRESS PLAY.";
+        return "PRESS PLAY.\nTHE ROOM IS WAITING.";
+    }
+    if (!ui.line || now - ui.line_at > 9000u) {
+        ui.line_next = (ui.line_next + 1 + (int)(vs_gfx_rand() % 5u)) % N_LINES;
+        ui.line = usher_lines[ui.line_next];
+        ui.line_at = now;
+    }
+    return ui.line;
+}
+
+static void usher_panel(uint32_t now, int y0)
+{
+    const int x0 = CX0 + 2, w = CX1 - CX0 - 4, h = 218 - y0;
+    vs_gfx_rect(x0, y0, w, h, C_BLACK);
+    vs_gfx_frame(x0, y0, w, h, C_V3);
+    int speaking;
+    const char *say = usher_say(now, &speaking);
+    static const char *shown; static uint32_t shown_at;
+    if (say != shown) { shown = say; shown_at = now; }
+    int asleep = !vs_running() && now - ui.stopped_at > 120000u;
+    usher_portrait(x0 + 3, y0 + 3, now, vs_state()->current == 12, asleep, speaking);
+    /* typewriter */
+    int reveal = (int)((now - shown_at) / 40u);
+    int typing = reveal < slen(say);
+    int tx = x0 + 52, ty = y0 + 7, n = 0;
+    char line[26]; int li = 0;
+    for (const char *c = say;; ++c) {
+        if (*c == '\n' || *c == 0 || li == 24) {
+            line[li] = 0;
+            vs_gfx_text(tx, ty, line, C_B3, 1);
+            ty += 11; li = 0;
+            if (!*c) break;
+            continue;
+        }
+        if (n++ >= reveal) { line[li] = 0; vs_gfx_text(tx, ty, line, C_B3, 1); ty = -1; break; }
+        line[li++] = *c;
+    }
+    if (typing && ty >= 0 && ((now / 120u) & 1u)) vs_gfx_rect(tx, ty + 7, 5, 1, C_B3);
+    vs_gfx_text(x0 + 140, y0 + h - 11, "THE USHER", C_V6, 1);
+    if (now - ui.moth_at > 45000u) ui.moth_at = now;
+    moth(x0 + 50, y0 + 2, w - 52, h - 16, now);
+}
+
+/* --- Dirt transfer curve --- */
+static void curve_box(int track, int y0, int h)
+{
+    int x0 = CX0 + 5, w = CX1 - CX0 - 10;
+    vs_gfx_rect(x0, y0, w, h, C_BLACK);
+    static_noise(x0, y0, w, h, 50);
+    vs_gfx_frame(x0, y0, w, h, C_V3);
+    int pw = h - 8, px0 = x0 + 6, py0 = y0 + 4, mid = py0 + pw / 2;
+    vs_gfx_hline(px0, mid, pw, C_V2); vs_gfx_vline(px0 + pw / 2, py0, pw, C_V2);
+    vs_gfx_line(px0, py0 + pw - 1, px0 + pw - 1, py0, C_V3);               /* unity */
+    int lx = -1, ly = 0;
+    for (int i = 0; i < pw; ++i) {
+        float x = -1.0f + 2.0f * (float)i / (float)(pw - 1);
+        float y = vs_dirt_curve(track, x);
+        if (y > 1.2f) y = 1.2f;
+        if (y < -1.2f) y = -1.2f;
+        int sy = mid - (int)(y * (float)(pw / 2 - 1));
+        if (lx >= 0) { vs_gfx_line(lx, ly + 1, px0 + i, sy + 1, C_V6); vs_gfx_line(lx, ly, px0 + i, sy, C_B4); }
+        lx = px0 + i; ly = sy;
+    }
+    static const char *const shape_text[VS_NDIST] = {
+        "KNEE", "DEAD ZONE", "FOLDS", "HALF>FULL", "SPUTTER", "ROOT"
+    };
+    unsigned type = vs_dist_type(track);
+    /* every type listed, the active one lit: turn TYPE to walk the list */
+    int tx = px0 + pw + 8;
+    for (unsigned i = 0; i < VS_NDIST; ++i) {
+        int y = y0 + 5 + (int)i * 11;
+        if (i == type) { vs_gfx_rect(tx - 3, y - 2, 50, 11, C_V3); vs_gfx_text(tx, y, vs_dist_name(i), C_FLASH, 1); }
+        else vs_gfx_text(tx, y, vs_dist_name(i), C_V6, 1);
+    }
+    vs_gfx_text(tx + 52, y0 + 5, "SHAPE:", C_V7, 1);
+    vs_gfx_text(tx + 52, y0 + 16, shape_text[type], C_B3, 1);
+}
+
+/* --- Boot: curtains part, the title burns away --- */
+static void fire_step(void)
+{
+    for (int y = 0; y < FIRE_H - 1; ++y)
+        for (int x = 0; x < FIRE_W; ++x) {
+            uint32_t r = vs_gfx_rand();
+            int src = fire[(y + 1) * FIRE_W + x];
+            int dx = x + (int)(r % 3u) - 1;   /* symmetric flicker */
+            if (dx < 0) dx = 0;
+            if (dx >= FIRE_W) dx = FIRE_W - 1;
+            int v = src - (int)((r >> 4) & 1u) - ((r >> 5 & 7u) == 0);
+            fire[y * FIRE_W + dx] = (uint8_t)(v < 0 ? 0 : v);
+        }
+}
+static const uint8_t fire_color[16] = {
+    C_BLACK, C_V1, C_V2, C_V3, C_V5, C_V6, C_V7, C_V8, C_V9, C_V10, C_RED, C_RED, C_EMBER, C_EMBER, C_FLAME, C_FLASH
+};
+
+/* --- SEQ view --- */
+static void draw_seq(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    struct vs_pattern *p = pat();
+    char b[40], n[8];
+    scopy(b, "PAT ", sizeof b); sint(n, s->current + 1, 2); scat(b, n, sizeof b);
+    if (vs_pattern_pending() != 0xff && ((now / 200) & 1)) {
+        scat(b, ">", sizeof b); sint(n, (int)vs_pattern_pending() + 1, 2); scat(b, n, sizeof b);
+    }
+    vs_gfx_text(CX0 + 4, 24, b, C_B3, 1);
+    scopy(b, "STEPS ", sizeof b); sint(n, ui.step_page * 16 + 1, 1); scat(b, n, sizeof b);
+    scat(b, "-", sizeof b); sint(n, ui.step_page * 16 + 16, 1); scat(b, n, sizeof b);
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width(b, 1), 24, b, C_B3, 1);
+
+    const int gx = 45, gy = 33, cw = 11, rh = 14;
+    for (int t = 0; t < VS_TRACKS; ++t) {
+        int y = gy + t * rh, len = track_len(t);
+        int muted = s->mute >> t & 1;
+        if (t == ui.track) vs_gfx_rect(CX0 + 1, y - 2, CX1 - CX0 - 2, rh, C_V2);
+        uint8_t nc = muted ? C_V5 : (t == ui.track ? C_B4 : C_B2);
+        vs_gfx_text(CX0 + 4, y + 1, vs_track_name(t), nc, 1);
+        if (muted) vs_gfx_hline(CX0 + 3, y + 4, 26, C_V7);
+        int a = (int)vs_track_activity(t) * 10 / 255;
+        if (a) vs_gfx_rect(gx - 5, y + 10 - a, 2, a, t == ui.track ? C_RED : C_V7);
+        unsigned pos = vs_track_position(t);
+        for (int i = 0; i < 16; ++i) {
+            int st = ui.step_page * 16 + i, x = gx + i * cw;
+            if (st >= len) { vs_gfx_pixel(x + 4, y + 5, C_V2); continue; }
+            uint8_t v = p->steps[t][st];
+            int head = vs_running() && (int)pos == st;
+            if (v & VS_STEP_ON) {
+                uint8_t c = (v & VS_STEP_ACCENT) ? C_RED : C_B3;
+                if (muted) c = C_V5;
+                if (head) c = C_FLASH;
+                vs_gfx_rect(x, y, cw - 2, rh - 4, c);
+                int r = (int)((v >> 2) & 3u);
+                for (int k = 0; k < r; ++k) vs_gfx_hline(x + 2, y + 2 + k * 2, cw - 6, C_BLACK);
+            } else {
+                vs_gfx_frame(x, y, cw - 2, rh - 4, (i & 3) == 0 ? C_V5 : C_V3);
+                if (head) vs_gfx_rect(x + 1, y + 1, cw - 4, rh - 6, C_V7);
+            }
+        }
+    }
+    int ry = gy + 8 * rh;
+    for (int pg = 0; pg < 4; ++pg) {
+        int x = gx + pg * 44, len = track_len(ui.track);
+        int used = len - pg * 16; if (used < 0) used = 0; if (used > 16) used = 16;
+        vs_gfx_rect(x, ry, 40, 3, C_V2);
+        if (used) vs_gfx_rect(x, ry, used * 40 / 16, 3, pg == ui.step_page ? C_RED : C_V6);
+    }
+    {   /* quick sound strip: what the four knobs do on this page */
+        static const uint8_t quick[4] = { VS_DRIVE, VS_DTYPE, VS_DECAY, VS_TUNE };
+        static const char *const tag[4] = { "DRV", "", "DEC", "" };
+        int qy = ry + 6;
+        for (int k = 0; k < 4; ++k) {
+            char v[8], b[16]; vs_param_format((unsigned)ui.track, quick[k], v);
+            scopy(b, tag[k], sizeof b); if (tag[k][0]) scat(b, " ", sizeof b); scat(b, v, sizeof b);
+            static const int qx[4] = { 0, 50, 90, 162 };
+            vs_gfx_text(CX0 + 4 + qx[k], qy, b, k == 1 ? C_RED : C_B3, 1);
+        }
+    }
+    usher_panel(now, ry + 17);
+    footer(now, "K1-K4: DRIVE TYPE DECAY TUNE");
+}
+
+/* --- dials --- */
+static void dial(int cx, int cy, const char *label, const char *value, int v, int max)
+{
+    const int r = 19, ticks = 25;
+    int lit = max ? v * (ticks - 1) / max : 0;
+    for (int k = 0; k < ticks; ++k) {
+        int deg = 135 + k * 270 / (ticks - 1);
+        int ph = deg * 256 / 360;
+        int sx = vs_gfx_isin(ph + 64), sy = vs_gfx_isin(ph);
+        uint8_t c = C_V2;
+        if (k <= lit) c = k < 10 ? C_V7 : (k < 19 ? C_RED : C_B3);
+        int x0 = cx + sx * (r - 5) / 127, y0 = cy + sy * (r - 5) / 127;
+        int x1 = cx + sx * r / 127, y1 = cy + sy * r / 127;
+        vs_gfx_line(x0, y0, x1, y1, c);
+    }
+    vs_gfx_text_center(cx, cy - 4, value, C_B4, 1);
+    vs_gfx_text_center(cx, cy + r + 4, label, C_B2, 1);
+}
+
+static void scope_box(int y0, int h)
+{
+    int x0 = CX0 + 5, w = CX1 - CX0 - 10;
+    vs_gfx_rect(x0, y0, w, h, C_BLACK);
+    static_noise(x0, y0, w, h, 90);
+    vs_gfx_frame(x0, y0, w, h, C_V3);
+    int mid = y0 + h / 2;
+    vs_gfx_hline(x0 + 1, mid, w - 2, C_V2);
+    int8_t sc[120]; vs_scope_read(sc);
+    int px = -1, py = 0;
+    for (int i = 0; i < 120; ++i) {
+        int x = x0 + 2 + i * (w - 4) / 120;
+        int y = mid - sc[i] * (h / 2 - 3) / 127;
+        if (px >= 0) { vs_gfx_line(px, py + 1, x, y + 1, C_V6); vs_gfx_line(px, py, x, y, C_B4); }
+        px = x; py = y;
+    }
+}
+
+static void page_dots(int x, int y, int n, int cur)
+{
+    for (int i = 0; i < n; ++i) vs_gfx_rect(x + i * 7, y, 5, 5, i == cur ? C_RED : C_V4);
+}
+
+static void draw_sound(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    vs_gfx_text(CX0 + 4, 24, vs_track_name(ui.track), C_B4, 2);
+    const char *pg = sound_pages[ui.sound_page];
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width(pg, 2), 24, pg, C_RED, 2);
+    page_dots(CX1 - 4 - N_SOUND * 7, 44, N_SOUND, ui.sound_page);
+    for (int k = 0; k < 4; ++k) {
+        int p = ui.sound_page * 4 + k;
+        char v[8]; vs_param_format((unsigned)ui.track, (unsigned)p, v);
+        dial(CX0 + 27 + k * 53, 88, vs_param_name((unsigned)p), v, s->param[ui.track][p], 127);
+    }
+    if (ui.sound_page == 5 || ui.sound_page == 6) curve_box(ui.track, 138, 78);
+    else scope_box(138, 78);
+    footer(now, "ENV: NEXT PAGE  K1-K4 EDIT");
+}
+
+static void draw_fx(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    vs_gfx_text(CX0 + 4, 24, "FX", C_B4, 2);
+    const char *pg = fx_pages[ui.fx_page];
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width(pg, 2), 24, pg, C_RED, 2);
+    page_dots(CX1 - 4 - N_FX * 7, 44, N_FX, ui.fx_page);
+    for (int k = 0; k < 4; ++k) {
+        int p = ui.fx_page * 4 + k;
+        char v[8]; vs_mparam_format((unsigned)p, v);
+        dial(CX0 + 27 + k * 53, 88, vs_mparam_name((unsigned)p), v, s->mparam[p], 127);
+    }
+    if (ui.fx_page >= 3) curve_box(-1, 138, 78);
+    else scope_box(138, 78);
+    footer(now, "FX: NEXT PAGE  K1-K4 EDIT");
+}
+
+static void draw_glo(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    vs_gfx_text(CX0 + 4, 24, "GLOBAL", C_B4, 2);
+    char v[8];
+    sint(v, s->mparam[VS_M_TEMPO], 1);
+    dial(CX0 + 27, 88, "TEMPO", v, s->mparam[VS_M_TEMPO] - 40, 210);
+    vs_mparam_format(VS_M_SWING, v);
+    dial(CX0 + 80, 88, "SWING", v, s->mparam[VS_M_SWING], 127);
+    sint(v, track_len(ui.track), 1);
+    dial(CX0 + 133, 88, "LENGTH", v, track_len(ui.track), 64);
+    int shown = vs_pattern_pending() != 0xff ? (int)vs_pattern_pending() : s->current;
+    sint(v, shown + 1, 2);
+    dial(CX0 + 186, 88, "PATTERN", v, shown, 15);
+    /* pattern map */
+    vs_gfx_text(CX0 + 6, 140, "PATTERNS", C_B2, 1);
+    for (int i = 0; i < VS_PATTERNS; ++i) {
+        int x = CX0 + 8 + (i % 8) * 25, y = 154 + (i / 8) * 26;
+        int used = 0;
+        for (int t = 0; t < VS_TRACKS && !used; ++t)
+            for (int k = 0; k < VS_MAX_STEPS; ++k) if (s->pattern[i].steps[t][k]) { used = 1; break; }
+        uint8_t fill = used ? C_V5 : C_BLACK;
+        if (i == s->current) fill = C_RED;
+        vs_gfx_rect(x, y, 21, 20, fill);
+        vs_gfx_frame(x, y, 21, 20, (i == (int)vs_pattern_pending() && ((now / 200) & 1)) ? C_B4 : C_V3);
+        char n[4]; sint(n, i + 1, 2);
+        vs_gfx_text_center(x + 11, y + 6, n, i == s->current ? C_B4 : C_B2, 1);
+    }
+    footer(now, "HOME+KEY: PATTERN  SAVE: STORE");
+}
+
+static void draw_boot(uint32_t now)
+{
+    uint32_t t = now - ui.boot_start;
+    vs_gfx_clear(C_VOID);
+    static_noise(0, 0, VS_W, VS_H, t < 3600u ? 1800 : 600);
+    /* title, until the fire has eaten it */
+    int burn = t > 1700u;
+    uint32_t bt = burn ? t - 1700u : 0;
+    if (bt < 1400u) {
+        int jitter = (vs_gfx_rand() % (burn ? 3u : 9u) == 0) ? (int)(vs_gfx_rand() % 5u) - 2 : 0;
+        vs_gfx_text_center(VS_W / 2 + jitter, 86, "VELVET", C_B4, 3);
+        vs_gfx_text_center(VS_W / 2 - jitter, 116, "STATIC", C_RED, 3);
+        if (!burn) vs_gfx_text_center(VS_W / 2, 150, "INDUSTRIAL FM DRUMS", C_B2, 1);
+    }
+    /* step the fire at a fixed rate whatever the frame rate */
+    if (t < 40u) { for (int i = 0; i < FIRE_W * FIRE_H; ++i) fire[i] = 0; fire_step_at = now; }
+    while ((int32_t)(now - fire_step_at) >= 30) {
+        fire_step_at += 30u;
+        if (burn && bt < 1500u) {
+            /* the title is the fuel: its pixels catch, more of them each step */
+            uint32_t chance = bt * 255u / 900u; if (chance > 255u) chance = 255u;
+            for (int y = 40; y < 74; ++y)
+                for (int x = 0; x < FIRE_W; ++x) {
+                    uint8_t c = vs_fb[(y * 2) * VS_W + x * 2];
+                    if ((c == C_B4 || c == C_RED) && (vs_gfx_rand() & 255u) < chance) fire[y * FIRE_W + x] = 15;
+                }
+            for (int x = 0; x < FIRE_W; ++x) fire[(FIRE_H - 1) * FIRE_W + x] = (uint8_t)(bt > 300u ? 15 : bt / 20u);
+        } else if (burn) {
+            for (int x = 0; x < FIRE_W; ++x)
+                if (fire[(FIRE_H - 1) * FIRE_W + x]) --fire[(FIRE_H - 1) * FIRE_W + x];
+        }
+        fire_step();
+    }
+    for (int y = 0; y < FIRE_H; ++y)
+        for (int x = 0; x < FIRE_W; ++x) {
+            uint8_t h = fire[y * FIRE_W + x];
+            if (!h) continue;
+            uint8_t c = fire_color[h];
+            uint8_t *d = &vs_fb[(y * 2) * VS_W + x * 2];
+            d[0] = d[1] = d[VS_W] = d[VS_W + 1] = c;
+        }
+    if (t > 3300u) vs_gfx_text_center(VS_W / 2, 200, "ALL GRIDS LEAD BACK HERE", C_B2, 1);
+    /* curtains part between 400 and 1500 ms */
+    int open = t < 400u ? 0 : (t > 1500u ? 100 : (int)(t - 400u) * 100 / 1100);
+    int half = VS_W / 2 - (VS_W / 2 - 14) * open / 100;
+    curtain(0, half, 0, VS_H, (int)(now / 30), 0);
+    curtain(VS_W - half, half, 0, VS_H, (int)(now / 30) + 90, 3);
+    if (half > 1) { vs_gfx_vline(half - 1, 0, VS_H, C_BLACK); vs_gfx_vline(VS_W - half, 0, VS_H, C_BLACK); }
+    valance(now);
+}
+
+void vs_ui_draw(uint32_t now)
+{
+    ++ui.frame;
+    if (ui.boot_start == 0xffffffffu) ui.boot_start = now;
+    vs_crt_state.roll_y = (int)((now / 14) % 320) - 40;
+    vs_crt_state.flicker = (vs_gfx_rand() % 73u) == 0;
+    vs_crt_state.invert = (int32_t)(ui.seam_until - now) > 0 && ((now / 90u) % 3u) != 0;
+    bleached = vs_state()->mparam[VS_M_TEMPO] == 66;
+    int run = vs_running();
+    if (ui.was_running && !run) ui.stopped_at = now;
+    if (!ui.stopped_at) ui.stopped_at = now;
+    ui.was_running = run;
+    if (run) ui.ever_played = 1;
+    if (ui.view == VIEW_BOOT) { draw_boot(now); return; }
+    frame_base(now);
+    switch (ui.view) {
+    case VIEW_SEQ: draw_seq(now); break;
+    case VIEW_SOUND: draw_sound(now); break;
+    case VIEW_FX: draw_fx(now); break;
+    default: draw_glo(now); break;
+    }
+    tear(24, 190);
+}
+
+void vs_ui_leds(uint8_t out[41])
+{
+    for (int i = 0; i < 41; ++i) out[i] = 0;
+    out[VS_B_PLAY] = (uint8_t)vs_running();
+    out[VS_B_REC] = (uint8_t)ui.live;
+    out[VS_B_SEQ] = ui.view == VIEW_SEQ;
+    out[VS_B_ENV] = ui.view == VIEW_SOUND;
+    out[VS_B_FX] = ui.view == VIEW_FX;
+    out[VS_B_GLO] = ui.view == VIEW_GLO;
+    struct vs_pattern *p = pat();
+    unsigned pos = vs_track_position((unsigned)ui.track);
+    for (int i = 0; i < 16; ++i) {
+        int s = ui.step_page * 16 + i;
+        int on = s < track_len(ui.track) && (p->steps[ui.track][s] & VS_STEP_ON);
+        if (vs_running() && (int)pos == s) on = !on;
+        out[14 + white_keys[i]] = (uint8_t)on;
+    }
+    out[14 + black_keys[ui.track]] = 1;
+}
