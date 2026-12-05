@@ -31,7 +31,10 @@
 struct vs_header { uint32_t magic, version, sequence, size, crc; };
 _Static_assert(sizeof(struct vs_header) + sizeof(struct vs_state) <= VS_SLOT_BYTES, "save slot too small");
 
-static struct vs_state save_buffer;
+/* The save/load copy lives in the UI's shared scratch block (the boot fire
+ * uses it only before any save can happen). */
+#define save_buffer (*(struct vs_state *)vs_scratch)
+_Static_assert(sizeof(struct vs_state) <= VS_SCRATCH_BYTES, "save copy exceeds scratch");
 static uint32_t save_sequence;
 
 static int slot_read(unsigned slot, struct vs_header *h, struct vs_state *s)

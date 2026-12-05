@@ -58,8 +58,9 @@ static struct {
 #define FIRE_W 80
 #define FIRE_H 80
 #define FIRE_S 3
-static uint8_t fire[FIRE_W * FIRE_H];
-static uint32_t fire_step_at;
+#define fire vs_scratch      /* shared scratch: only the boot uses it */
+_Static_assert(FIRE_W * FIRE_H <= VS_SCRATCH_BYTES, "fire grid exceeds scratch");
+static uint32_t fire_step_at; static uint8_t fire_ready;
 
 /* ------------------------------------------------------------------ */
 static void scopy(char *d, const char *s, int max) { int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; ++i; } d[i] = 0; }
@@ -306,10 +307,10 @@ static void curtain(int x0, int w, int y0, int y1, int sway, int seed)
 {
     /* Fold shading = A(x + ripple(y)) + B(x): both terms are tabulated once
      * per call, so each pixel is two lookups instead of two sines. */
-    static int16_t fa[VS_W + 8], fb[VS_W];
+    static int8_t fa[VS_W + 8], fb[VS_W];
     if (w <= 0) return;
-    for (int i = 0; i < w + 8; ++i) fa[i] = (int16_t)vs_gfx_isin((x0 + i - 4 + seed) * 21);
-    for (int i = 0; i < w; ++i) fb[i] = (int16_t)(vs_gfx_isin((x0 + i + seed) * 9 + 40) / 2);
+    for (int i = 0; i < w + 8; ++i) fa[i] = (int8_t)vs_gfx_isin((x0 + i - 4 + seed) * 21);
+    for (int i = 0; i < w; ++i) fb[i] = (int8_t)(vs_gfx_isin((x0 + i + seed) * 9 + 40) / 2);
     for (int y = y0; y < y1; ++y) {
         int ripple = vs_gfx_isin(y * 2 + sway) / 32;          /* -3..3 */
         int hem = y > y1 - 20 ? (y - (y1 - 20)) / 5 : 0;
@@ -756,7 +757,10 @@ static void draw_boot(uint32_t now)
         if (!burn) vs_gfx_text_center(VS_W / 2, 150, "INDUSTRIAL FM DRUMS", C_B2, 1);
     }
     /* step the fire at a fixed rate whatever the frame rate */
-    if (t < 40u) { for (int i = 0; i < FIRE_W * FIRE_H; ++i) fire[i] = 0; fire_step_at = now; }
+    if (!fire_ready) {   /* first boot frame: the scratch may hold the loaded save */
+        for (int i = 0; i < FIRE_W * FIRE_H; ++i) fire[i] = 0;
+        fire_step_at = now; fire_ready = 1;
+    }
     while ((int32_t)(now - fire_step_at) >= 30) {
         fire_step_at += 30u;
         if (burn && bt < 1500u) {

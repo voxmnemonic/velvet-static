@@ -4,6 +4,8 @@
 #include "vs_engine.h"
 
 #define VS_INLINE static inline __attribute__((always_inline))
+/* Setup math runs from Flash (never inlined into the RAM-resident render). */
+#define VS_SETUP __attribute__((noinline))
 #define VS_PI 3.14159265358979f
 
 /* ------------------------------------------------------------------ */
@@ -22,7 +24,7 @@ static float vs_exp2(float x)            /* audio context (coefficients) */
     while (i < 0) { p *= 0.5f; ++i; }
     return p;
 }
-static float vs_sin_init(float x)         /* init only, x in radians */
+static VS_SETUP float vs_sin_init(float x)         /* init only, x in radians */
 {
     while (x > VS_PI) x -= 2.0f * VS_PI;
     while (x < -VS_PI) x += 2.0f * VS_PI;
@@ -362,7 +364,7 @@ static void compute_pan(unsigned t, int v)
     coef[t].pan_l = lut_sin(ph + 1073741824u);
 }
 
-static void recompute_track(unsigned t)
+static VS_SETUP void recompute_track(unsigned t)
 {
     const uint8_t *p = st.param[t];
     struct vs_coef *c = &coef[t];
@@ -434,7 +436,7 @@ static void recompute_tempo(void)
     m.dl_target = len;
 }
 
-static void recompute_master(void)
+static VS_SETUP void recompute_master(void)
 {
     const uint8_t *p = st.mparam;
     m.ch_rate = (0.05f * vs_exp2(norm(p[VS_M_CHRATE]) * 6.6f)) / (float)VS_SR * 4294967296.0f;
@@ -726,31 +728,36 @@ VS_INLINE void drain_ring(struct vs_ring *r)
     }
 }
 
+/* Float setup for the audio side: sine table, dirty coefficients, display curve.
+ * Called from vs_render only while Flash is idle. */
+static VS_SETUP void audio_setup(void)
+{
+    if (!sin_ready) {
+        for (unsigned i = 0; i <= SIN_SIZE; ++i)
+            sin_lut[i] = vs_sin_init(2.0f * VS_PI * (float)i / (float)SIN_SIZE);
+        sin_ready = 1;
+    }
+    for (unsigned t = 0; t < VS_TRACKS; ++t)
+        if (track_dirty[t]) { track_dirty[t] = 0; recompute_track(t); }
+    if (master_dirty) { master_dirty = 0; recompute_master(); }
+    if (curve_target != -2 && (++curve_count & 7u) == 0) {
+        int ct = curve_target;
+        const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
+        for (unsigned i = 0; i < 64; ++i) {
+            float x = -1.0f + 2.0f * (float)i / 63.0f;
+            float y = quantize(dirt_static(d, x, 1.0f), d->q);
+            y = clampf(y, -1.2f, 1.2f);
+            curve_buf[i] = (int8_t)(y * 100.0f);
+        }
+        curve_type = (uint8_t)d->type;
+    }
+}
+
 VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
     /* Float setup lives here, in the one context that uses the FPU. Skipped
      * while Flash is programmed: these helpers are not RAM-resident. */
-    if (!flash_busy) {
-        if (!sin_ready) {
-            for (unsigned i = 0; i <= SIN_SIZE; ++i)
-                sin_lut[i] = vs_sin_init(2.0f * VS_PI * (float)i / (float)SIN_SIZE);
-            sin_ready = 1;
-        }
-        for (unsigned t = 0; t < VS_TRACKS; ++t)
-            if (track_dirty[t]) { track_dirty[t] = 0; recompute_track(t); }
-        if (master_dirty) { master_dirty = 0; recompute_master(); }
-        if (curve_target != -2 && (++curve_count & 7u) == 0) {
-            int ct = curve_target;
-            const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
-            for (unsigned i = 0; i < 64; ++i) {
-                float x = -1.0f + 2.0f * (float)i / 63.0f;
-                float y = quantize(dirt_static(d, x, 1.0f), d->q);
-                y = clampf(y, -1.2f, 1.2f);
-                curve_buf[i] = (int8_t)(y * 100.0f);
-            }
-            curve_type = (uint8_t)d->type;
-        }
-    }
+    if (!flash_busy) audio_setup();
     if (!sin_ready) { for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0; return; }
     /* transport */
     int rq = run_request;

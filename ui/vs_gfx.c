@@ -3,6 +3,7 @@
 #include "vs_gfx.h"
 
 uint8_t vs_fb[VS_W * VS_H];
+uint8_t vs_scratch[VS_SCRATCH_BYTES] __attribute__((aligned(4)));
 struct vs_crt vs_crt_state = { -40, 0, 0 };
 
 static const uint8_t palette_rgb[VS_NCOLORS][3] = {
