@@ -79,8 +79,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($dir in 'build/fm1-velvet-static','build/fm1-velvet-static-noaudio') {
+            # One PowerShell process per build: Build.ps1 loads a packaging type
+            # with Add-Type, which cannot be loaded twice in one session.
             Push-Location $dir
-            ./sdk/Build.ps1 -FirmwareOnly
+            pwsh -NoProfile -File ./sdk/Build.ps1 -FirmwareOnly
             if ($LASTEXITCODE) { throw "Build.ps1 failed in $dir ($LASTEXITCODE)" }
             Pop-Location
           }
