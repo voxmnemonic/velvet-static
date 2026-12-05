@@ -156,7 +156,9 @@ joakimeriksson.github.io/fm1-emu emulates the FM-1's own chip and boots real `.f
 
    `https://joakimeriksson.github.io/fm1-emu/?package=https://<you>.github.io/<repo>/velvet-static.fwsc&name=Velvet%20Static&mhz=100`
 
-Without Pages: download the `velvet-static-<sha>` artifact from the Actions run, unzip it, and drag `velvet-static.fwsc` onto the emulator (or use its "Open .fwsc…" button).
+Every build also commits the firmware to this repo's `firmware` branch. That branch's README has a ready emulator link that works without Pages, using `raw.githubusercontent.com`.
+
+Without either link: download the `velvet-static-<sha>` artifact from the Actions run, unzip it, and drag `velvet-static.fwsc` onto the emulator (or use its "Open .fwsc…" button).
 
 Each run also uploads `sdk.map` and `ram-check.txt`, to confirm `vs_render` landed in `.volatile_ram_code`.
 

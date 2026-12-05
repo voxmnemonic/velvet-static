@@ -124,10 +124,43 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  # Commit the firmware to the 'firmware' branch. raw.githubusercontent.com
+  # serves it with CORS, so the emulator can load it straight from a link:
+  #   https://joakimeriksson.github.io/fm1-emu/?package=https://raw.githubusercontent.com/<owner>/<repo>/firmware/velvet-static.fwsc&name=Velvet%20Static&mhz=100
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: velvet-static-${{ github.sha }}
+          path: out
+      - name: Push to the firmware branch
+        run: |
+          owner='${{ github.repository_owner }}'
+          repo='${{ github.event.repository.name }}'
+          raw="https://raw.githubusercontent.com/${owner}/${repo}/firmware/velvet-static.fwsc"
+          emu="https://joakimeriksson.github.io/fm1-emu/?package=${raw}&name=Velvet%20Static&mhz=100"
+          sha=$(sha256sum out/velvet-static.fwsc | cut -d' ' -f1)
+          mkdir pub && cd pub && git init -q -b firmware
+          cp ../out/velvet-static.fwsc .
+          [ -f ../out/firmware-report.json ] && cp ../out/firmware-report.json .
+          printf '# Velvet Static firmware\n\nBuild %s from main. SHA-256 `%s`\n\n[Run it in the FM-1 emulator](%s)\n\nOr download `velvet-static.fwsc` and use the emulator'"'"'s "Open .fwsc..." button.\n' \
+            "${GITHUB_SHA:0:12}" "$sha" "$emu" > README.md
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Firmware build ${GITHUB_SHA:0:12}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" firmware
+          echo "Emulator: ${emu}" >> "$GITHUB_STEP_SUMMARY"
+
   pages:
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    continue-on-error: true   # needs Settings -> Pages -> Source: GitHub Actions
     permissions:
       pages: write
       id-token: write
