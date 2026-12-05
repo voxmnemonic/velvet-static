@@ -10,7 +10,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-"$HERE/build/fm1-velvet-static"}
-VARIANT=${2:-normal}        # "noaudio": diagnostic build, silent audio without floating point
+VARIANT=${2:-normal}        # diagnostics: noaudio (silent), fullram (silent, buffers kept), lowmem (8 KB delay)
 FM1_OPEN_URL=https://github.com/m-vave/fm1_open.git
 FM1_OPEN_COMMIT=4c7496d   # "Fix Quick Edit display and support JieLi 2.5.3" (V14)
 # python3 on Linux/macOS; plain "python" on Windows runners
@@ -28,6 +28,10 @@ cp "$HERE"/ui/vs_gfx.c "$HERE"/ui/vs_gfx.h "$HERE"/ui/vs_ui.c "$HERE"/ui/vs_ui.h
 sed -i 's|#include "../engine/vs_engine.h"|#include "vs_engine.h"|' "$OUT/app/velvet/vs_ui.c"
 if [ "$VARIANT" = noaudio ]; then
   echo '#define VS_NO_AUDIO 1' > "$OUT/app/velvet/vs_config.h"
+elif [ "$VARIANT" = fullram ]; then
+  printf '#define VS_NO_AUDIO 1\n#define VS_KEEP_RAM 1\n' > "$OUT/app/velvet/vs_config.h"
+elif [ "$VARIANT" = lowmem ]; then
+  echo '#define VS_LOWMEM 1' > "$OUT/app/velvet/vs_config.h"
 else
   echo '/* default build */' > "$OUT/app/velvet/vs_config.h"
 fi

@@ -72,13 +72,13 @@ jobs:
         shell: bash
         run: |
           tools/assemble_firmware.sh build/fm1-velvet-static normal
-          tools/assemble_firmware.sh build/fm1-velvet-static-noaudio noaudio
+          for v in noaudio fullram lowmem; do tools/assemble_firmware.sh build/fm1-velvet-static-$v $v; done
 
       - name: Build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($dir in 'build/fm1-velvet-static','build/fm1-velvet-static-noaudio') {
+          foreach ($dir in 'build/fm1-velvet-static','build/fm1-velvet-static-noaudio','build/fm1-velvet-static-fullram','build/fm1-velvet-static-lowmem') {
             # One PowerShell process per build: Build.ps1 loads a packaging type
             # with Add-Type, which cannot be loaded twice in one session.
             Push-Location $dir
@@ -137,7 +137,13 @@ jobs:
           $b = 'build/fm1-velvet-static/build/dx7'
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item "$b/generated/FM1_OFFICIAL_OPEN.fwsc" out/velvet-static.fwsc
-          Copy-Item "build/fm1-velvet-static-noaudio/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc" out/velvet-static-noaudio.fwsc
+          foreach ($v in 'noaudio','fullram','lowmem') {
+            Copy-Item "build/fm1-velvet-static-$v/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc" "out/velvet-static-$v.fwsc"
+            $r = Get-Content "build/fm1-velvet-static-$v/build/dx7/firmware-report.json" -Raw | ConvertFrom-Json
+            Write-Host "$v heap: $($r.runtime_heap_bytes) bytes"
+          }
+          $r = Get-Content "$b/firmware-report.json" -Raw | ConvertFrom-Json
+          Write-Host "normal heap: $($r.runtime_heap_bytes) bytes"
           foreach ($f in 'firmware-report.json','build-identity.json','sdk.map') {
             if (Test-Path "$b/$f") { Copy-Item "$b/$f" out/ }
           }
@@ -179,11 +185,13 @@ jobs:
           emu="https://joakimeriksson.github.io/fm1-emu/?package=${raw}&name=Velvet%20Static&mhz=100"
           sha=$(sha256sum out/velvet-static.fwsc | cut -d' ' -f1)
           mkdir pub && cd pub && git init -q -b firmware
-          cp ../out/velvet-static.fwsc ../out/velvet-static-noaudio.fwsc .
+          cp ../out/velvet-static*.fwsc .
           [ -f ../out/firmware-report.json ] && cp ../out/firmware-report.json .
           printf '# Velvet Static firmware\n\nBuild %s from main. SHA-256 `%s`\n\n[Run it in the FM-1 emulator](%s)\n\nOr download `velvet-static.fwsc` and use the emulator'"'"'s "Open .fwsc..." button.\n' \
             "${GITHUB_SHA:0:12}" "$sha" "$emu" > README.md
-          printf '\nDiagnostic (silent audio, no floating point): [run it](%s)\n' "${emu//velvet-static.fwsc/velvet-static-noaudio.fwsc}" >> README.md
+          for v in noaudio fullram lowmem; do
+            printf '\nDiagnostic %s: [run it](%s)\n' "$v" "${emu//velvet-static.fwsc/velvet-static-$v.fwsc}" >> README.md
+          done
           git add -A
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Firmware build ${GITHUB_SHA:0:12}"

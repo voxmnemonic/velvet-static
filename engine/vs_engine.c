@@ -161,7 +161,11 @@ static volatile uint8_t skip_valid[VS_TRACKS];
 
 /* FX buffers */
 #define CHO_SIZE 2048u
+#if defined(VS_LOWMEM) && VS_LOWMEM
+#define DLY_SIZE 4096u          /* diagnostic: 8 KB of delay, ~56 KB more heap */
+#else
 #define DLY_SIZE 32768u
+#endif
 static int16_t cho_buf[CHO_SIZE];       /* Q14 */ static unsigned cho_w; static uint32_t cho_lfo;
 /* Delay lines hold companded 8-bit samples (square law): 0.74 s in 64 KB. */
 static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
@@ -646,6 +650,11 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
 #if defined(VS_NO_AUDIO) && VS_NO_AUDIO
     for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0;
+#if defined(VS_KEEP_RAM) && VS_KEEP_RAM
+    /* diagnostic: silent, but keep every audio buffer allocated */
+    dly_l[dly_w] = 0; dly_r[dly_w] = 0; cho_buf[cho_w] = 0;
+    comb_buf[1][3][0] = 0; ap_buf[1][1][0] = 0; dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+#endif
     return;
 #endif
     /* transport */
