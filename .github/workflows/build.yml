@@ -87,6 +87,31 @@ jobs:
             Pop-Location
           }
 
+      - name: Audio-path cost report
+        if: always()
+        shell: pwsh
+        run: |
+          $elf = 'build/fm1-velvet-static/build/dx7/sdk.elf'
+          if (Test-Path $elf) {
+            $nm = & "$env:FM1_PI32_TOOLCHAIN\bin\llvm-nm.exe" --print-size $elf
+            Write-Host '--- 64-bit / soft helpers linked (a call to any of these is slow):'
+            $nm | Select-String -Pattern ' (__muldi3|__divdi3|__udivdi3|__moddi3|__umoddi3|__ashldi3|__ashrdi3|__lshrdi3|__mulsi3|__divsi3|__udivsi3|__modsi3|__umodsi3)$' | ForEach-Object { Write-Host $_ }
+            Write-Host '--- audio routine:'
+            $nm | Select-String -Pattern ' (vs_render|fm1_audio_irq)$' | ForEach-Object { Write-Host $_ }
+            $od = Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\llvm-objdump.exe'
+            if (Test-Path $od) {
+              $dis = & $od -d --no-show-raw-insn $elf 2>$null
+              $in = $false; $calls = @{}
+              foreach ($l in $dis) {
+                if ($l -match '^[0-9a-f]+ <vs_render>:') { $in = $true; continue }
+                if ($in -and $l -match '^[0-9a-f]+ <') { break }
+                if ($in -and $l -match 'call\s+.*<([^>]+)>') { $calls[$Matches[1]] = 1 + [int]$calls[$Matches[1]] }
+              }
+              Write-Host '--- calls made from vs_render:'
+              $calls.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { Write-Host "$($_.Value)x $($_.Key)" }
+            } else { Write-Host 'llvm-objdump not in this toolchain' }
+          }
+
       - name: Link map (also on failure, for RAM sizing)
         if: always()
         shell: pwsh

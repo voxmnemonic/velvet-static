@@ -177,6 +177,10 @@ static int32_t comb_lp[2][4];
 static int32_t gate_env, gate_gain; static int gate_timer;
 
 static int32_t duck_env;                         /* Q30 */
+/* Idle tracking: effects and the master bus are skipped once their input is
+ * silent and their tails have died away, so a quiet machine costs ~nothing. */
+#define QUIET (Q24 >> 14)                         /* about -84 dB */
+static int fx_cho_left, fx_dly_left, fx_rv_left, master_left;
 static int32_t stop_gain = Q30; static int stop_fading;
 static int32_t master_lp_l, master_lp_r, mdc_xl, mdc_yl, mdc_xr, mdc_yr;
 static uint32_t noise_state = 0x13572468u;
@@ -613,6 +617,7 @@ VS_INLINE void silence_all(void)
     dly_lp_l = dly_lp_r = 0; gate_env = 0; duck_env = 0;
     master_lp_l = master_lp_r = mdc_xl = mdc_yl = mdc_xr = mdc_yr = 0;
     stop_fading = 0; stop_gain = Q30;
+    fx_cho_left = fx_dly_left = fx_rv_left = master_left = 0;
 }
 
 VS_INLINE void drain_ring(struct vs_ring *r)
@@ -654,7 +659,8 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
     drain_ring(&ring_ui);
     drain_ring(&ring_midi);
     int blast = (perf_mask & VS_PERF_BLAST) != 0;
-    int32_t act_peak[VS_TRACKS] = {0};
+    static int32_t act_peak[VS_TRACKS];
+    for (unsigned t = 0; t < VS_TRACKS; ++t) act_peak[t] = 0;
 
     for (unsigned n = 0; n < frames; ++n) {
         if (running) {
@@ -752,10 +758,18 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
         }
         if (voice[0].amp <= 0) duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
 
+        /* keep each effect awake while it has input, then for its tail */
+        if (cho_in) fx_cho_left = 2 * CHO_SIZE;
+        if (dly_in) fx_dly_left = 2 * DLY_SIZE;
+        if (vrb_in) fx_rv_left = 8 * 1400;
+        if (dry_l | dry_r) master_left = 8192;
+        int32_t cl = 0, cr = 0, dl = 0, dr = 0, rl = 0, rr = 0;
+        if (fx_cho_left > 0) {
+        --fx_cho_left;
+
         /* chorus: two modulated taps */
         cho_buf[cho_w] = (int16_t)clampi32(cho_in >> 10, -32767, 32767);
         cho_lfo += m.ch_rate;
-        int32_t cl, cr;
         {
             int32_t s1 = lut_sin(cho_lfo), s2 = lut_sin(cho_lfo + m.ch_width);
             uint32_t d1 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s1) >> 1, 24);
@@ -769,10 +783,11 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             cr = MULQ((a2 + (((b2 - a2) * f2) >> 16)) * 1024, m.ch_ret, 24);
         }
         cho_w = (cho_w + 1) & (CHO_SIZE - 1);
+        }
 
         /* ping-pong delay with dirty feedback */
-        int32_t dl, dr;
-        {
+        if (fx_dly_left > 0) {
+            --fx_dly_left;
             int32_t diff = (int32_t)(m.dl_target_q16 - dly_cur);
             dly_cur += (uint32_t)(diff >> 11);
             uint32_t rp = ((dly_w + DLY_SIZE) << 16) - dly_cur;
@@ -791,11 +806,12 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             dly_l[dly_w] = dly_enc(wl);
             dly_r[dly_w] = dly_enc(wr);
             dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+            if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = fx_dly_left > 4096 ? fx_dly_left : 4096;
         }
 
         /* reverb (comb + allpass network) with optional gate */
-        int32_t rl = 0, rr = 0;
-        {
+        if (fx_rv_left > 0) {
+            --fx_rv_left;
             int32_t in = MULQ(vrb_in, K_Q24(0.12), 24);
             for (unsigned ch = 0; ch < 2; ++ch) {
                 int32_t acc = 0;
@@ -830,7 +846,15 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             } else gate_gain = Q24;
             rl = MULQ(MULQ(rl, m.rv_ret, 24), gate_gain, 24);
             rr = MULQ(MULQ(rr, m.rv_ret, 24), gate_gain, 24);
+            if (iabs(rl) > QUIET || iabs(rr) > QUIET) fx_rv_left = fx_rv_left > 2048 ? fx_rv_left : 2048;
         }
+
+        if (cl | cr | dl | dr | rl | rr) master_left = 8192;
+        if (master_left <= 0 && !stop_fading) {          /* silent machine: skip the master bus */
+            out[2 * n] = out[2 * n + 1] = 0;
+            continue;
+        }
+        --master_left;
 
         /* master bus */
         int32_t L = dry_l + cl + MULQ(dl, K_Q24(0.8), 24) + rl;
