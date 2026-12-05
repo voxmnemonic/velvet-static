@@ -30,11 +30,23 @@ static void dump(const char *name)
     fclose(f);
 }
 static int fake_save(void) { return 0; }
+static struct vs_state fake_slot[VS_SLOTS]; static int fake_used[VS_SLOTS];
+static int fake_slot_save(unsigned i) { vs_state()->slot = (uint8_t)i; fake_slot[i] = *vs_state(); fake_used[i] = 1; return 0; }
+static int fake_slot_load(unsigned i) { if (!fake_used[i]) return -1; *vs_state() = fake_slot[i]; vs_engine_apply_all(); return 0; }
+static int fake_slot_erase(unsigned i) { fake_used[i] = 0; return 0; }
+static int fake_slot_info(unsigned i, char name[13])
+{
+    if (!fake_used[i]) { name[0] = 0; return 0; }
+    for (int k = 0; k < 12; ++k) name[k] = fake_slot[i].name[k];
+    name[12] = 0; return 1;
+}
 
 int main(void)
 {
     vs_engine_init();
-    struct vs_ui_hooks h = { fake_save };
+    fake_used[0] = 1; fake_slot[0] = *vs_state(); for (int k = 0; k < 12; ++k) fake_slot[0].name[k] = "GRINDER     "[k];
+    fake_used[7] = 1; fake_slot[7] = *vs_state(); for (int k = 0; k < 12; ++k) fake_slot[7].name[k] = "RUST CHAPEL "[k];
+    struct vs_ui_hooks h = { fake_save, fake_slot_save, fake_slot_load, fake_slot_erase, fake_slot_info };
     vs_ui_init(&h);
     in.knob = 600;
     step();
@@ -75,6 +87,13 @@ int main(void)
     in.keys = (1u << 20) | (1u << 22) | (1u << 25); step(); tick_ms(300); dump("egg_seam"); in.keys = 0; step();
     in.buttons = 1u << VS_B_HOME; in.keys = 1u << 21; step(); in.keys = 0; step(); in.buttons = 0; step();
     tick_ms(600); dump("egg_13");
+    /* FILES page: save into slot 3, rename, open the page again */
+    press_button(VS_B_SEQ);
+    press_button(VS_B_SAVE);                    /* opens FILES */
+    in.enc[2] = 2; step();                      /* slot 3 */
+    in.enc[5] = 3; step();                      /* first letter: U -> X */
+    press_button(VS_B_SAVE);                    /* SAVE again: store */
+    tick_ms(300); dump("files");
     printf("ok\n");
     return 0;
 }

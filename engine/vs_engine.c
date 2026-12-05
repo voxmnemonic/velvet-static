@@ -134,7 +134,7 @@ static struct vs_voice voice[VS_TRACKS];
 /* Master derived values */
 static struct {
     uint32_t ch_rate, ch_width; int32_t ch_depth_q16, ch_ret;
-    uint32_t dl_target_q16, dl_tone; int32_t dl_fdbk, dl_dirt_q16;
+    uint32_t dl_target_q16, dl_tone; int32_t dl_fdbk, dl_dirt_q16, dl_dirt_inv;
     int32_t rv_fb, rv_damp, rv_ret; int rv_gate_hold;
     struct vs_dirt d; uint32_t tone; int32_t out;
     uint32_t step_q8; int32_t swing_q16;
@@ -334,9 +334,12 @@ static void recompute_master(void)
     m.ch_depth_q16 = p[VS_M_CHDEPTH] * 136545;              /* 6 ms max, samples Q16 */
     m.ch_width = (uint32_t)p[VS_M_CHWIDTH] * 16909320u;     /* up to half a turn */
     m.ch_ret = p[VS_M_CHRET] * p[VS_M_CHRET] * 1560;
-    m.dl_fdbk = p[VS_M_DLFDBK] * 145315;                    /* up to 1.1 */
+    m.dl_fdbk = p[VS_M_DLFDBK] * 129453;                    /* up to 0.98: always decays */
     m.dl_tone = tab_dltone_q30[p[VS_M_DLTONE]];
     m.dl_dirt_q16 = 65536 + p[VS_M_DLDIRT] * 3096;
+    /* DIRT drives the saturator but is divided back out, so small repeats
+     * keep unity gain and only FDBK sets how long the echoes last. */
+    m.dl_dirt_inv = (int32_t)(((int64_t)Q24 << 16) / m.dl_dirt_q16);
     m.rv_fb = K_Q24(0.70) + p[VS_M_RVSIZE] * 36990;
     m.rv_damp = p[VS_M_RVDAMP] * 79262;
     m.rv_gate_hold = p[VS_M_RVGATE] ? 882 + p[VS_M_RVGATE] * 17640 / 127 : 0;
@@ -430,6 +433,9 @@ void vs_engine_load_defaults(void)
         for (unsigned p = 0; p < VS_NPARAM; ++p) st.param[t][p] = default_kit[t][p];
     for (unsigned p = 0; p < VS_NMPARAM; ++p) st.mparam[p] = default_master[p];
     st.mute = 0; st.current = 0;
+    static const char untitled[VS_NAME_LEN] = { 'U','N','T','I','T','L','E','D',' ',' ',' ',' ' };
+    for (unsigned i = 0; i < VS_NAME_LEN; ++i) st.name[i] = untitled[i];
+    st.slot = 0xff;
     load_demo();
 }
 
@@ -820,9 +826,8 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             dr = r0 + MULQ(r1 - r0, f, 16);
             dly_lp_l += MULQ(dr - dly_lp_l, m.dl_tone, 30);
             dly_lp_r += MULQ(dl - dly_lp_r, m.dl_tone, 30);
-            int32_t wl = soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
-            int32_t wr = soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
-            if (m.dl_dirt_q16 > 2 * 65536) { wl = MULQ(wl, K_Q24(0.8333), 24); wr = MULQ(wr, K_Q24(0.8333), 24); }
+            int32_t wl = MULQ(soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
+            int32_t wr = MULQ(soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
             dly_acc_l += wl >> 3; dly_acc_r += wr >> 3;   /* average 8 samples */
             if (++dly_phase == DLY_DECIM) {
                 dly_l[dly_w] = dly_enc(dly_acc_l);
@@ -830,7 +835,8 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
                 dly_w = (dly_w + 1) & (DLY_SIZE - 1);
                 dly_acc_l = dly_acc_r = 0; dly_phase = 0;
             }
-            if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = fx_dly_left > 4096 ? fx_dly_left : 4096;
+            /* echoes arrive in bursts one delay-time apart: stay awake a full span */
+            if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = 2 * DLY_SPAN;
         }
 
         /* reverb (comb + allpass network) with optional gate */
@@ -1058,6 +1064,9 @@ int vs_state_valid(const struct vs_state *s)
         else if (s->mparam[p] > 127) return 0;
     }
     if (s->current >= VS_PATTERNS) return 0;
+    if (s->slot >= VS_SLOTS && s->slot != 0xff) return 0;
+    for (unsigned i = 0; i < VS_NAME_LEN; ++i)
+        if (s->name[i] < 0x20 || s->name[i] > 0x5f) return 0;
     for (unsigned i = 0; i < VS_PATTERNS; ++i)
         for (unsigned t = 0; t < VS_TRACKS; ++t)
             if (s->pattern[i].length[t] < 1 || s->pattern[i].length[t] > VS_MAX_STEPS) return 0;

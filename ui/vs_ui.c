@@ -5,7 +5,7 @@
 #include "vs_gfx.h"
 #include "../engine/vs_engine.h"
 
-enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO };
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE };
 
 static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
 static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
@@ -50,8 +50,12 @@ static struct {
     struct vs_ui_hooks hooks;
     /* home-screen flavor */
     const char *line; uint32_t line_at; int line_next;
-    uint32_t saved_at, stopped_at, seam_until, moth_at;
+    uint32_t saved_at, loaded_at, stopped_at, seam_until, moth_at;
     unsigned perf; int was_running, ever_played;
+    /* FILES page */
+    int file_cur, name_pos;
+    int confirm_key; uint32_t confirm_until;           /* armed double-press action */
+    char slot_name[VS_SLOTS][13]; uint8_t slot_used[VS_SLOTS], slots_known;
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -84,6 +88,7 @@ void vs_ui_notice(const char *text, uint32_t now, uint32_t ms)
 
 void vs_ui_init(const struct vs_ui_hooks *hooks)
 {
+    ui.confirm_key = -1;
     ui.view = VIEW_BOOT;
     ui.track = 0;
     if (hooks) ui.hooks = *hooks;
@@ -172,6 +177,79 @@ static void step_press(int i, uint32_t held, uint32_t now)
     p->steps[t][s] = v;
 }
 
+/* ---------------- FILES page ---------------- */
+static const char name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-#";
+
+static void files_refresh(void)
+{
+    for (unsigned i = 0; i < VS_SLOTS; ++i) {
+        ui.slot_used[i] = 0; ui.slot_name[i][0] = 0;
+        if (ui.hooks.slot_info) ui.slot_used[i] = (uint8_t)(ui.hooks.slot_info(i, ui.slot_name[i]) == 1);
+    }
+    ui.slots_known = 1;
+}
+
+static void name_char(int d)
+{
+    struct vs_state *s = vs_state();
+    int n = (int)sizeof name_chars - 1, k = 0;
+    while (k < n && name_chars[k] != s->name[ui.name_pos]) ++k;
+    if (k >= n) k = 0;
+    k = (k + d + n) % n;
+    s->name[ui.name_pos] = name_chars[k];
+}
+
+static void slot_label(char *b, int slot, int bmax)
+{
+    char n[4]; sint(n, slot + 1, 2);
+    scopy(b, "SLOT ", bmax); scat(b, n, bmax);
+}
+
+/* Double-press confirm: returns 1 when this press completes an armed action. */
+static int confirmed(int key, uint32_t now, const char *ask)
+{
+    if (ui.confirm_key == key && (int32_t)(ui.confirm_until - now) > 0) { ui.confirm_key = -1; return 1; }
+    ui.confirm_key = key; ui.confirm_until = now + 2500u;
+    vs_ui_notice(ask, now, 2500);
+    return 0;
+}
+
+/* 0 LOAD, 1 SAVE, 2 CLEAR, 3 NEW */
+static void file_action(int act, uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    int slot = ui.file_cur;
+    char b[32];
+    if (act == 0) {
+        if (!ui.slot_used[slot]) { vs_ui_notice("EMPTY SLOT", now, 1000); return; }
+        int r = ui.hooks.slot_load ? ui.hooks.slot_load((unsigned)slot) : -1;
+        if (r == 0) { scopy(b, "LOADED ", sizeof b); scat(b, ui.slot_name[slot], sizeof b); ui.loaded_at = now; }
+        else scopy(b, "LOAD FAILED", sizeof b);
+        vs_ui_notice(b, now, 1400);
+    } else if (act == 1) {
+        if (ui.slot_used[slot] && s->slot != slot && !confirmed(1, now, "SLOT USED: SAVE AGAIN")) return;
+        int r = ui.hooks.slot_save ? ui.hooks.slot_save((unsigned)slot) : -1;
+        if (r == 0) { slot_label(b, slot, sizeof b); scat(b, " SAVED", sizeof b); ui.saved_at = now; }
+        else scopy(b, "SAVE FAILED", sizeof b);
+        vs_ui_notice(b, now, 1400);
+        files_refresh();
+    } else if (act == 2) {
+        if (!ui.slot_used[slot]) { vs_ui_notice("ALREADY EMPTY", now, 1000); return; }
+        if (!confirmed(2, now, "CLEAR SLOT: PRESS AGAIN")) return;
+        int r = ui.hooks.slot_erase ? ui.hooks.slot_erase((unsigned)slot) : -1;
+        if (r == 0 && s->slot == slot) s->slot = 0xff;
+        slot_label(b, slot, sizeof b); scat(b, r == 0 ? " CLEARED" : " CLEAR FAILED", sizeof b);
+        vs_ui_notice(b, now, 1400);
+        files_refresh();
+    } else if (act == 3) {
+        if (!confirmed(3, now, "NEW PROJECT: PRESS AGAIN")) return;
+        vs_transport(0);
+        vs_engine_load_defaults();
+        vs_engine_apply_all();
+        vs_ui_notice("NEW PROJECT", now, 1200);
+    }
+}
+
 void vs_ui_update(const struct vs_input *in, uint32_t now)
 {
     struct vs_state *st = vs_state();
@@ -217,9 +295,12 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         } else if (ui.step_page < 3) ++ui.step_page;
     }
     if (press & (1u << VS_B_SAVE)) {
-        int r = ui.hooks.save ? ui.hooks.save() : -1;
-        vs_ui_notice(r == 0 ? "SAVED TO FLASH" : "SAVE FAILED", now, 1400);
-        if (r == 0) ui.saved_at = now;
+        if (ui.view == VIEW_FILE) file_action(1, now);            /* SAVE again = save slot */
+        else {
+            ui.view = VIEW_FILE;
+            ui.file_cur = vs_state()->slot < VS_SLOTS ? vs_state()->slot : ui.file_cur;
+            files_refresh();
+        }
     }
 
     /* --- black keys: tracks and performance macros --- */
@@ -244,11 +325,23 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (perf == 7u && ui.perf != 7u) ui.seam_until = now + 2500u;   /* easter egg */
     ui.perf = perf;
 
-    /* --- white keys: steps --- */
-    for (int i = 0; i < 16; ++i)
-        if (kpress >> white_keys[i] & 1u) step_press(i, held, now);
+    /* --- white keys: steps (on the FILES page, keys 1-4 are actions) --- */
+    for (int i = 0; i < 16; ++i) {
+        if (!(kpress >> white_keys[i] & 1u)) continue;
+        if (ui.view == VIEW_FILE) { if (i < 4) file_action(i, now); }
+        else step_press(i, held, now);
+    }
 
     /* --- encoders --- */
+    if (ui.view == VIEW_FILE) {
+        /* SELECT or K1 moves through slots; K3/K4 edit the project name */
+        int d = in->enc[0] + in->enc[2];
+        if (d) { ui.file_cur = (ui.file_cur + (d > 0 ? 1 : -1) + VS_SLOTS) % VS_SLOTS; ui.confirm_key = -1; }
+        if (in->enc[4]) { ui.name_pos += in->enc[4] > 0 ? 1 : -1; if (ui.name_pos < 0) ui.name_pos = 0; if (ui.name_pos >= VS_NAME_LEN) ui.name_pos = VS_NAME_LEN - 1; }
+        if (in->enc[5]) name_char(in->enc[5] > 0 ? 1 : -1);
+        ui.prev_buttons = in->buttons;
+        return;
+    }
     if (in->enc[0]) {
         ui.track = (ui.track + (in->enc[0] > 0 ? 1 : -1) + VS_TRACKS) % VS_TRACKS;
     }
@@ -461,6 +554,7 @@ static const char *usher_say(uint32_t now, int *speaking)
     if (ui.perf & VS_PERF_STUTTER) return "AGAIN. AGAIN.\nAGAIN. AGAIN.";
     if (ui.perf & VS_PERF_FILL) return "EVERYTHING\nAT ONCE.";
     if (ui.saved_at && now - ui.saved_at < 4000u) return "IT WILL REMEMBER.";
+    if (ui.loaded_at && now - ui.loaded_at < 4000u) return "IT REMEMBERS YOU.";
     if (s->current == 12) return "NOT THIS ONE.";
     if (s->mparam[VS_M_TEMPO] == 66) return "THE ROOM\nHAS CHANGED.";
     if (!vs_running()) {
@@ -705,6 +799,43 @@ static void draw_fx(uint32_t now)
     footer(now, "FX: NEXT PAGE  K1-K4 EDIT");
 }
 
+static void draw_files(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    if (!ui.slots_known) files_refresh();
+    vs_gfx_text(CX0 + 4, 24, "FILES", C_B4, 2);
+    /* current project name, editable with K3 (position) / K4 (letter) */
+    char nm[VS_NAME_LEN + 1];
+    for (int i = 0; i < VS_NAME_LEN; ++i) nm[i] = s->name[i];
+    nm[VS_NAME_LEN] = 0;
+    int nx = CX1 - 4 - VS_NAME_LEN * 6;
+    vs_gfx_text(nx, 24, nm, C_RED, 1);
+    if ((now / 250u) & 1u) vs_gfx_hline(nx + ui.name_pos * 6, 33, 5, C_FLASH);
+    vs_gfx_text(nx, 37, s->slot < VS_SLOTS ? "IN SLOT" : "NOT SAVED", C_V6, 1);
+    if (s->slot < VS_SLOTS) { char n[4]; sint(n, s->slot + 1, 2); vs_gfx_text(nx + 48, 37, n, C_B3, 1); }
+
+    /* 16 slots, two columns of eight */
+    for (int i = 0; i < VS_SLOTS; ++i) {
+        int col = i / 8, row = i % 8;
+        int x = CX0 + 4 + col * 104, y = 52 + row * 19;
+        int sel = i == ui.file_cur;
+        if (sel) vs_gfx_rect(x - 2, y - 3, 102, 15, C_V3);
+        char n[4]; sint(n, i + 1, 2);
+        vs_gfx_text(x, y, n, sel ? C_FLASH : C_V7, 1);
+        if (ui.slot_used[i]) vs_gfx_text(x + 16, y, ui.slot_name[i], sel ? C_B4 : C_B2, 1);
+        else vs_gfx_text(x + 16, y, "- - -", C_V4, 1);
+        if (i == s->slot) vs_gfx_rect(x + 92, y + 1, 5, 5, C_RED);
+    }
+    /* soft keys */
+    static const char *const soft[4] = { "1 LOAD", "2 SAVE", "3 CLEAR", "4 NEW" };
+    for (int k = 0; k < 4; ++k) {
+        int x = CX0 + 4 + k * 52, armed = ui.confirm_key == k && (int32_t)(ui.confirm_until - now) > 0;
+        vs_gfx_rect(x, 206, 48, 12, armed && ((now / 150u) & 1u) ? C_RED : C_V2);
+        vs_gfx_text_center(x + 24, 208, soft[k], armed ? C_FLASH : C_B3, 1);
+    }
+    footer(now, "K1 SLOT  K3/K4 NAME  SAVE: STORE");
+}
+
 static void draw_glo(uint32_t now)
 {
     struct vs_state *s = vs_state();
@@ -808,6 +939,7 @@ void vs_ui_draw(uint32_t now)
     case VIEW_SEQ: draw_seq(now); break;
     case VIEW_SOUND: draw_sound(now); break;
     case VIEW_FX: draw_fx(now); break;
+    case VIEW_FILE: draw_files(now); break;
     default: draw_glo(now); break;
     }
     tear(24, 190);
@@ -822,6 +954,7 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_ENV] = ui.view == VIEW_SOUND;
     out[VS_B_FX] = ui.view == VIEW_FX;
     out[VS_B_GLO] = ui.view == VIEW_GLO;
+    out[VS_B_SAVE] = ui.view == VIEW_FILE;
     struct vs_pattern *p = pat();
     unsigned pos = vs_track_position((unsigned)ui.track);
     for (int i = 0; i < 16; ++i) {

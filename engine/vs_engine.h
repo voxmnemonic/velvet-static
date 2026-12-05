@@ -71,7 +71,11 @@ struct vs_state {
     uint8_t mute;                  /* bit per track */
     uint8_t current;               /* pattern index */
     struct vs_pattern pattern[VS_PATTERNS];
+    char name[12];                 /* project name, A-Z 0-9 space - # (no terminator) */
+    uint8_t slot;                  /* project slot it was last saved to/loaded from, 0xff none */
 };
+#define VS_SLOTS 16
+#define VS_NAME_LEN 12
 
 /* Performance macros, held from the panel. */
 enum { VS_PERF_FILL = 1, VS_PERF_STUTTER = 2, VS_PERF_BLAST = 4 };

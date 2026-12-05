@@ -10,6 +10,7 @@
  *   - takes MIDI notes/transport from midi_router.c
  * Audio: board/audio.c calls vs_render() in place of fm1_engine_render(). */
 #include <string.h>
+#include <stddef.h>
 #include "fm1.h"
 #include "fm1_engine_control.h"
 #include "instrument.h"
@@ -25,8 +26,13 @@
 #define VS_FLASH_BASE   ((uint32_t)GROOVE_SAMPLE_OFFSET)
 #define VS_SLOT_SECTORS 3u
 #define VS_SLOT_BYTES   (VS_SLOT_SECTORS * FM1_FLASH_SECTOR_BYTES)
-#define VS_MAGIC        0x54564c56u   /* "VLVT" */
-#define VS_VERSION      3u   /* 3: 36 sound params (SHAPE page) */
+#define VS_MAGIC        0x54564c56u   /* "VLVT": working copy (A/B) */
+#define VS_PMAGIC       0x50564c56u   /* "VLVP": project slot */
+#define VS_VERSION      4u   /* 4: project name + slot in the state */
+/* Layout: working copy A/B, then VS_SLOTS project slots. */
+#define VS_PROJ_BASE    (VS_FLASH_BASE + 2u * VS_SLOT_BYTES)
+_Static_assert(GROOVE_SAMPLE_OFFSET + (2u + VS_SLOTS) * 3u * 4096u <= GROOVE_LIBRARY_OFFSET,
+               "project slots overlap the stock voice library");
 
 struct vs_header { uint32_t magic, version, sequence, size, crc; };
 _Static_assert(sizeof(struct vs_header) + sizeof(struct vs_state) <= VS_SLOT_BYTES, "save slot too small");
@@ -37,14 +43,17 @@ _Static_assert(sizeof(struct vs_header) + sizeof(struct vs_state) <= VS_SLOT_BYT
 _Static_assert(sizeof(struct vs_state) <= VS_SCRATCH_BYTES, "save copy exceeds scratch");
 static uint32_t save_sequence;
 
-static int slot_read(unsigned slot, struct vs_header *h, struct vs_state *s)
+static int record_read(uint32_t at, uint32_t magic, struct vs_header *h, struct vs_state *s)
 {
-    uint32_t at = VS_FLASH_BASE + slot * VS_SLOT_BYTES;
     if (fm1_flash_read(at, h, sizeof *h) != FM1_FLASH_OK) return -1;
-    if (h->magic != VS_MAGIC || h->version != VS_VERSION || h->size != sizeof *s) return -1;
+    if (h->magic != magic || h->version != VS_VERSION || h->size != sizeof *s) return -1;
     if (fm1_flash_read(at + sizeof *h, s, sizeof *s) != FM1_FLASH_OK) return -1;
     if (vs_crc32(s, sizeof *s) != h->crc || !vs_state_valid(s)) return -1;
     return 0;
+}
+static int slot_read(unsigned slot, struct vs_header *h, struct vs_state *s)
+{
+    return record_read(VS_FLASH_BASE + slot * VS_SLOT_BYTES, VS_MAGIC, h, s);
 }
 
 static void storage_load(void)
@@ -60,7 +69,7 @@ static void storage_load(void)
     if (ok0 || ok1) vs_engine_apply_all();
 }
 
-static int storage_write(uint32_t at);
+static int storage_write(uint32_t at, uint32_t magic, uint32_t sequence);
 static int storage_save(void)
 {
     if (fm1_flash_size() < VS_FLASH_BASE + 2u * VS_SLOT_BYTES) return -1;
@@ -68,23 +77,72 @@ static int storage_save(void)
     unsigned slot = (save_sequence + 1u) & 1u; /* alternate: the other slot survives a power cut */
     uint32_t at = VS_FLASH_BASE + slot * VS_SLOT_BYTES;
     vs_flash_busy(1);                          /* audio side: no Flash-resident setup now */
-    int r = storage_write(at);
+    int r = storage_write(at, VS_MAGIC, save_sequence + 1u);
+    vs_flash_busy(0);
+    if (r == 0) save_sequence += 1u;
+    return r;
+}
+
+static int storage_write(uint32_t at, uint32_t magic, uint32_t sequence)
+{
+    for (unsigned k = 0; k < VS_SLOT_SECTORS; ++k)
+        if (fm1_flash_erase(at + k * FM1_FLASH_SECTOR_BYTES) != FM1_FLASH_OK) return -1;
+    struct vs_header h = { 0xffffffffu, VS_VERSION, sequence, sizeof save_buffer,
+                           vs_crc32(&save_buffer, sizeof save_buffer) };
+    if (fm1_flash_write(at + sizeof h, &save_buffer, sizeof save_buffer) != FM1_FLASH_OK) return -1;
+    if (fm1_flash_write(at, &h, sizeof h) != FM1_FLASH_OK) return -1;
+    /* commit last: an interrupted write leaves no valid magic */
+    if (fm1_flash_write(at, &magic, sizeof magic) != FM1_FLASH_OK) return -1;
+    return 0;
+}
+
+/* ---------------- Project slots ---------------- */
+static int project_save(unsigned slot)
+{
+    if (slot >= VS_SLOTS) return -1;
+    vs_state()->slot = (uint8_t)slot;
+    save_buffer = *vs_state();
+    vs_flash_busy(1);
+    int r = storage_write(VS_PROJ_BASE + slot * VS_SLOT_BYTES, VS_PMAGIC, 0);
+    vs_flash_busy(0);
+    if (r == 0) r = storage_save();            /* working copy: boot comes back here */
+    return r;
+}
+
+static int project_load(unsigned slot)
+{
+    struct vs_header h;
+    if (slot >= VS_SLOTS) return -1;
+    if (record_read(VS_PROJ_BASE + slot * VS_SLOT_BYTES, VS_PMAGIC, &h, &save_buffer) != 0) return -1;
+    save_buffer.slot = (uint8_t)slot;
+    *vs_state() = save_buffer;
+    vs_engine_apply_all();
+    return storage_save();
+}
+
+static int project_erase(unsigned slot)
+{
+    if (slot >= VS_SLOTS) return -1;
+    vs_flash_busy(1);
+    int r = fm1_flash_erase(VS_PROJ_BASE + slot * VS_SLOT_BYTES) == FM1_FLASH_OK ? 0 : -1;  /* header sector */
     vs_flash_busy(0);
     return r;
 }
 
-static int storage_write(uint32_t at)
+static int project_info(unsigned slot, char name[13])
 {
-    for (unsigned k = 0; k < VS_SLOT_SECTORS; ++k)
-        if (fm1_flash_erase(at + k * FM1_FLASH_SECTOR_BYTES) != FM1_FLASH_OK) return -1;
-    struct vs_header h = { 0xffffffffu, VS_VERSION, save_sequence + 1u, sizeof save_buffer,
-                           vs_crc32(&save_buffer, sizeof save_buffer) };
-    if (fm1_flash_write(at + sizeof h, &save_buffer, sizeof save_buffer) != FM1_FLASH_OK) return -1;
-    if (fm1_flash_write(at, &h, sizeof h) != FM1_FLASH_OK) return -1;
-    uint32_t magic = VS_MAGIC;                 /* commit last */
-    if (fm1_flash_write(at, &magic, sizeof magic) != FM1_FLASH_OK) return -1;
-    save_sequence = h.sequence;
-    return 0;
+    struct vs_header h;
+    uint32_t at = VS_PROJ_BASE + slot * VS_SLOT_BYTES;
+    name[0] = 0;
+    if (slot >= VS_SLOTS || fm1_flash_read(at, &h, sizeof h) != FM1_FLASH_OK) return 0;
+    if (h.magic != VS_PMAGIC || h.version != VS_VERSION || h.size != sizeof(struct vs_state)) return 0;
+    char raw[VS_NAME_LEN];
+    if (fm1_flash_read(at + sizeof h + offsetof(struct vs_state, name), raw, sizeof raw) != FM1_FLASH_OK) return 0;
+    int n = VS_NAME_LEN;
+    while (n > 0 && raw[n - 1] == ' ') --n;     /* trim */
+    for (int i = 0; i < n; ++i) name[i] = (raw[i] >= 0x20 && raw[i] <= 0x5f) ? raw[i] : '?';
+    name[n] = 0;
+    return 1;
 }
 
 /* ---------------- MIDI (routing task) ----------------
@@ -210,7 +268,7 @@ void groove_screen_init(void)
     progress(1, 0xFC00);                       /* orange */
     storage_load();
     progress(2, 0xFFE0);                       /* yellow */
-    static const struct vs_ui_hooks hooks = { storage_save };
+    static const struct vs_ui_hooks hooks = { storage_save, project_save, project_load, project_erase, project_info };
     vs_ui_init(&hooks);
     progress(3, 0x07E0);                       /* green */
     struct fm1_audio_stats a;

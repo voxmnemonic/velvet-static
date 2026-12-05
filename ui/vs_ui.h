@@ -18,8 +18,14 @@ enum {
     VS_B_GLO, VS_B_HOME, VS_B_SAVE, VS_B_ARP, VS_B_SEQ, VS_B_PLAY, VS_B_REC
 };
 
+/* Platform storage. Project slots 0..VS_SLOTS-1 hold a whole project
+ * (kit, patterns, FX, tempo, name). All return 0 on success. */
 struct vs_ui_hooks {
-    int (*save)(void);           /* 0 on success */
+    int (*save)(void);                               /* working copy (restored at boot) */
+    int (*slot_save)(unsigned slot);
+    int (*slot_load)(unsigned slot);
+    int (*slot_erase)(unsigned slot);
+    int (*slot_info)(unsigned slot, char name[13]);  /* 1 used, 0 empty */
 };
 
 void vs_ui_init(const struct vs_ui_hooks *hooks);

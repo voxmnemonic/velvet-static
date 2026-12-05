@@ -84,6 +84,23 @@ int main(void)
     CHECK(storage_save() == 0, "save after recovery");
     vs_engine_load_defaults(); storage_load();
     CHECK(vs_state()->param[0][VS_TUNE] == 99, "new save loads");
+    /* project slots: save two projects, load them back, clear one */
+    struct vs_state *st = vs_state();
+    vs_param_set(0, VS_TUNE, 11); memcpy(st->name, "INDUSTRY ONE", 12);
+    CHECK(project_save(3) == 0, "project save slot 4");
+    vs_param_set(0, VS_TUNE, 33); memcpy(st->name, "RUST TWO    ", 12);
+    CHECK(project_save(9) == 0, "project save slot 10");
+    char nm[13];
+    CHECK(project_info(3, nm) == 1 && strcmp(nm, "INDUSTRY ONE") == 0, "slot info name");
+    CHECK(project_info(9, nm) == 1 && strcmp(nm, "RUST TWO") == 0, "slot info trimmed name");
+    CHECK(project_info(0, nm) == 0, "empty slot reports empty");
+    CHECK(project_load(3) == 0 && st->param[0][VS_TUNE] == 11 && st->slot == 3, "load slot 4");
+    CHECK(project_load(9) == 0 && st->param[0][VS_TUNE] == 33 && st->slot == 9, "load slot 10");
+    vs_engine_load_defaults(); storage_load();
+    CHECK(st->param[0][VS_TUNE] == 33 && st->slot == 9, "boot restores the last loaded project");
+    CHECK(project_erase(3) == 0 && project_info(3, nm) == 0, "clear slot");
+    CHECK(project_load(3) != 0, "cleared slot will not load");
+    CHECK(project_info(9, nm) == 1, "other slot untouched");
     /* MIDI routing */
     vs_device_midi((const uint8_t[]){0xfa}, 1);
     int32_t buf[256]; vs_render(buf, 128);
@@ -91,7 +108,7 @@ int main(void)
     vs_device_midi((const uint8_t[]){0xfc}, 1); vs_render(buf, 128);
     CHECK(!vs_running(), "MIDI stop");
     groove_screen_control(); groove_screen_control();
-    printf("flash + MIDI glue: all checks passed (state %zu bytes, slot %u bytes)\n",
+    printf("flash, project slots + MIDI glue: all checks passed (state %zu bytes, slot %u bytes)\n",
            sizeof(struct vs_state), (unsigned)VS_SLOT_BYTES);
     return 0;
 }

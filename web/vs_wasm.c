@@ -27,10 +27,41 @@ static int saved_dirty;
 
 static int web_save(void) { saved = *vs_state(); saved_dirty = 1; return 0; }
 
+/* Project slots: kept here and persisted by the page (localStorage). */
+static struct { uint8_t used[VS_SLOTS]; struct vs_state st[VS_SLOTS]; } slots;
+static int slots_dirty;
+static int web_slot_save(unsigned i)
+{
+    if (i >= VS_SLOTS) return -1;
+    vs_state()->slot = (uint8_t)i;
+    slots.st[i] = *vs_state(); slots.used[i] = 1; slots_dirty = 1;
+    return web_save();
+}
+static int web_slot_load(unsigned i)
+{
+    if (i >= VS_SLOTS || !slots.used[i] || !vs_state_valid(&slots.st[i])) return -1;
+    *vs_state() = slots.st[i]; vs_state()->slot = (uint8_t)i;
+    vs_engine_apply_all();
+    return web_save();
+}
+static int web_slot_erase(unsigned i) { if (i >= VS_SLOTS) return -1; slots.used[i] = 0; slots_dirty = 1; return 0; }
+static int web_slot_info(unsigned i, char name[13])
+{
+    name[0] = 0;
+    if (i >= VS_SLOTS || !slots.used[i]) return 0;
+    int n = VS_NAME_LEN; while (n > 0 && slots.st[i].name[n - 1] == ' ') --n;
+    for (int k = 0; k < n; ++k) name[k] = slots.st[i].name[k];
+    name[n] = 0;
+    return 1;
+}
+EXPORT uint8_t *vsw_slots_ptr(void) { return (uint8_t *)&slots; }
+EXPORT int vsw_slots_size(void) { return (int)sizeof slots; }
+EXPORT int vsw_slots_dirty(void) { int d = slots_dirty; slots_dirty = 0; return d; }
+
 EXPORT void vsw_init(void)
 {
     vs_engine_init();
-    struct vs_ui_hooks h = { web_save };
+    struct vs_ui_hooks h = { web_save, web_slot_save, web_slot_load, web_slot_erase, web_slot_info };
     vs_ui_init(&h);
 }
 EXPORT void vsw_update(uint32_t keys, uint32_t buttons, int e0, int e1, int e2, int e3,

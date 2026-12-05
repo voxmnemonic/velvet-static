@@ -83,7 +83,7 @@ kbd{font:600 12px Inter,sans-serif;border:1px solid var(--edge);border-bottom-wi
     </div>
     <div class="keys" id="keys"></div>
   </div>
-  <p class="note">Mouse: drag or scroll a knob; modifier buttons (SCL, LFO, ARP, EDIT, HOME) latch on click. Keyboard: <kbd>1</kbd>–<kbd>8</kbd> tracks, <kbd>9</kbd> <kbd>0</kbd> <kbd>-</kbd> fill, stutter, blast (hold), <kbd>Q</kbd>–<kbd>I</kbd> and <kbd>A</kbd>–<kbd>K</kbd> steps, <kbd>Space</kbd> play, arrows for track and page. SAVE keeps your work in this browser.</p>
+  <p class="note">Mouse: drag or scroll a knob; modifier buttons (SCL, LFO, ARP, EDIT, HOME) latch on click. Keyboard: <kbd>1</kbd>–<kbd>8</kbd> tracks, <kbd>9</kbd> <kbd>0</kbd> <kbd>-</kbd> fill, stutter, blast (hold), <kbd>Q</kbd>–<kbd>I</kbd> and <kbd>A</kbd>–<kbd>K</kbd> steps, <kbd>Space</kbd> play, arrows for track and page. Saved projects stay in this browser.</p>
 </div></section>
 
 <section class="band"><div class="wrap map">
@@ -98,6 +98,8 @@ kbd{font:600 12px Inter,sans-serif;border:1px solid var(--edge);border-bottom-wi
     <dt>ARP + step</dt><dd>Ratchet 1–4 hits</dd>
     <dt>SCL + step</dt><dd>Set track length (pages give up to 64)</dd>
     <dt>HOME + step</dt><dd>Pattern 1–16, queued to the bar</dd>
+    <dt>SAVE</dt><dd>Opens FILES: 16 project slots. Keys 1–4: load, save, clear, new. K1 picks a slot, K3/K4 edit the name.</dd>
+    <dt>HOME</dt><dd>Back to the home screen</dd>
     <dt>EDIT + track</dt><dd>Mute; EDIT + OCT- clears, EDIT + OCT+ copies pattern</dd>
   </dl></div>
   <div><h2>Pages</h2><dl>
@@ -126,7 +128,9 @@ const t0=performance.now(),now=()=>Math.floor(performance.now()-t0);
 const bytes=Uint8Array.from(atob(B64),c=>c.charCodeAt(0));
 WebAssembly.instantiate(bytes,{}).then(r=>{ex=r.instance.exports;window.__vs=ex;ex.vsw_init();restore();frame();});
 
-function restore(){try{const s=localStorage.getItem("velvet-static-state");if(!s)return;const d=Uint8Array.from(atob(s),c=>c.charCodeAt(0));if(d.length!==ex.vsw_state_size())return;new Uint8Array(ex.memory.buffer,ex.vsw_state_ptr(),d.length).set(d);ex.vsw_state_load();}catch(e){}}
+function restoreSlots(){try{const s=localStorage.getItem("velvet-static-slots");if(!s)return;const d=Uint8Array.from(atob(s),c=>c.charCodeAt(0));if(d.length!==ex.vsw_slots_size())return;new Uint8Array(ex.memory.buffer,ex.vsw_slots_ptr(),d.length).set(d);}catch(e){}}
+function persistSlots(){try{const d=new Uint8Array(ex.memory.buffer,ex.vsw_slots_ptr(),ex.vsw_slots_size());let s="";for(let i=0;i<d.length;i+=8192)s+=String.fromCharCode.apply(null,d.subarray(i,i+8192));localStorage.setItem("velvet-static-slots",btoa(s));}catch(e){}}
+function restore(){restoreSlots();try{const s=localStorage.getItem("velvet-static-state");if(!s)return;const d=Uint8Array.from(atob(s),c=>c.charCodeAt(0));if(d.length!==ex.vsw_state_size())return;new Uint8Array(ex.memory.buffer,ex.vsw_state_ptr(),d.length).set(d);ex.vsw_state_load();}catch(e){}}
 function persist(){try{const d=new Uint8Array(ex.memory.buffer,ex.vsw_state_ptr(),ex.vsw_state_size());let s="";for(let i=0;i<d.length;i++)s+=String.fromCharCode(d[i]);localStorage.setItem("velvet-static-state",btoa(s));}catch(e){}}
 
 /* buttons */
@@ -183,6 +187,7 @@ function frame(){const e=enc.slice();enc=[0,0,0,0,0,0,0];
  const kk=keys|tapK,bb=btns|latch|tapB;tapK=0;tapB=0;
  ex.vsw_update(kk>>>0,bb>>>0,e[0],e[1],e[2],e[3],e[4],e[5],e[6],+vol.value,now());
  if(ex.vsw_saved_dirty())persist();
+ if(ex.vsw_slots_dirty())persistSlots();
  const p=ex.vsw_draw(now());img.data.set(new Uint8Array(ex.memory.buffer,p,240*240*4));ctx.putImageData(img,0,0);
  if(++ledTick%3===0){const l=new Uint8Array(ex.memory.buffer,ex.vsw_leds(),41);
   for(let i=0;i<14;i++)btnEls[i]&&btnEls[i].classList.toggle("lit",!!l[i]);
