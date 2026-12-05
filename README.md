@@ -40,8 +40,7 @@ then per-track dirt.
 | CYMB | 9.6-ratio FM over six-square metal noise, long bright tail | 32 |
 | STMP | noise stomp, rectified, crushed, big reverb | 32 |
 
-Pattern 1 is a polymetric demo (12, 16, 32 and 34-step tracks). Pattern 2
-is a heavier variant of it.
+Pattern 1 is an EBM drive (four-on-the-floor booming kick, noise-layered snare, offbeat hats, a 12-step clang drifting against the bar), pattern 2 a tribal blowout (syncopated kick against pounding tom rolls), pattern 3 a half-time boom. Tempo 124.
 
 Per-track pages (ENV button cycles them, or the PAGE encoder):
 
@@ -77,7 +76,8 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- Home (SEQ): the grid on top. Below it sits the Usher, an original hooded figure whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
+- HOME: the Usher's room, full screen and audio-reactive. Floor flames rise with the kick, the Usher's eyes flare and the picture shakes on big hits, moths swarm a swaying bulb with the hats, and the Crawler (a scrap-metal thing with one red eye) bolts and chatters on snare hits. HOME or SEQ goes back to the grid.
+- Sequencer (SEQ): the grid on top. Below it sits the Usher, an original hooded figure whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
 - Easter eggs (spoilers):
   - Hold all three performance keys to find the seam.
   - Pattern 13 is not the one; the Usher turns away.

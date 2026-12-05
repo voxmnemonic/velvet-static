@@ -5,7 +5,7 @@
 #include "vs_gfx.h"
 #include "../engine/vs_engine.h"
 
-enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE };
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER };
 
 static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
 static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
@@ -56,6 +56,9 @@ static struct {
     int file_cur, name_pos;
     int confirm_key; uint32_t confirm_until;           /* armed double-press action */
     char slot_name[VS_SLOTS][13]; uint8_t slot_used[VS_SLOTS], slots_known;
+    /* Usher scene */
+    uint8_t scene_fire_ready, snare_prev; uint32_t fire_at, crawl_burst_until, crawl_talk_until;
+    int crawl_x, crawl_dir; uint32_t crawl_at;
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -279,7 +282,10 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         ui.view = VIEW_FX;
     }
     if (press & (1u << VS_B_GLO)) ui.view = VIEW_GLO;
-    if (press & (1u << VS_B_HOME)) ui.view = VIEW_SEQ;      /* HOME: back to the home screen */
+    if (press & (1u << VS_B_HOME)) {                         /* HOME: the Usher's room, again: the grid */
+        if (ui.view == VIEW_USHER) ui.view = VIEW_SEQ;
+        else { ui.view = VIEW_USHER; ui.scene_fire_ready = 0; }
+    }
     if (press & (1u << VS_B_OCT_DOWN)) {
         if (held & (1u << VS_B_EDIT)) {
             for (int s = 0; s < VS_MAX_STEPS; ++s) pat()->steps[ui.track][s] = 0;
@@ -329,6 +335,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     for (int i = 0; i < 16; ++i) {
         if (!(kpress >> white_keys[i] & 1u)) continue;
         if (ui.view == VIEW_FILE) { if (i < 4) file_action(i, now); }
+        else if (ui.view == VIEW_USHER && !(held & (1u << VS_B_HOME))) continue;   /* the room is for watching */
         else step_press(i, held, now);
     }
 
@@ -657,6 +664,190 @@ static const uint8_t fire_color[16] = {
     C_BLACK, C_V1, C_V2, C_V3, C_V5, C_V6, C_V7, C_V8, C_V9, C_V10, C_RED, C_RED, C_EMBER, C_EMBER, C_FLAME, C_FLASH
 };
 
+
+/* ---------------- The Usher's room (HOME) ----------------
+ * Full-screen scene, all reacting to the music:
+ *   kick  -> floor flames rise, the Usher's eyes flare, the picture shakes
+ *   snare -> the bulb stutters, the Crawler bolts and chatters
+ *   hats  -> the moths around the bulb get agitated
+ * Every figure here is original to Velvet Static. */
+static void scene_flames(uint32_t now)
+{
+    int kick = (int)vs_track_activity(0), peak = (int)vs_output_peak();
+    if (!ui.scene_fire_ready) {
+        for (int i = 0; i < FIRE_W * FIRE_H; ++i) fire[i] = 0;
+        ui.fire_at = now; ui.scene_fire_ready = 1;
+    }
+    while ((int32_t)(now - ui.fire_at) >= 30) {
+        ui.fire_at += 30u;
+        int base = 3 + kick / 22 + peak / 64;           /* 3 (embers) .. 15 (roaring) */
+        if (base > 15) base = 15;
+        for (int x = 0; x < FIRE_W; ++x) {
+            uint32_t r = vs_gfx_rand();
+            int h = base - (int)(r & 3u);
+            fire[(FIRE_H - 1) * FIRE_W + x] = (uint8_t)(h < 0 ? 0 : h);
+        }
+        fire_step();
+    }
+    for (int y = FIRE_H / 2; y < FIRE_H; ++y)
+        for (int x = 0; x < FIRE_W; ++x) {
+            uint8_t h = fire[y * FIRE_W + x];
+            if (h) vs_gfx_rect(x * FIRE_S, y * FIRE_S, FIRE_S, FIRE_S, fire_color[h]);
+        }
+}
+
+static void scene_bulb(uint32_t now, int *bx, int *by)
+{
+    int snare = (int)vs_track_activity(1);
+    int sway = vs_gfx_isin((int)(now / 9u)) * 7 / 127 + (snare > 160 ? (int)(vs_gfx_rand() % 5u) - 2 : 0);
+    int x = 62 + sway, y = 62;
+    vs_gfx_line(62, 18, x, y - 5, C_S2);                  /* cord */
+    int lit = !(snare > 150 && (vs_gfx_rand() & 1u)) && (now % 7300u) > 90u;
+    if (lit) {
+        for (int k = 0; k < 14; ++k) {                       /* glow speckle */
+            int ph = (int)(vs_gfx_rand() & 255u), rr = 7 + (int)(vs_gfx_rand() % 9u);
+            vs_gfx_pixel(x + vs_gfx_isin(ph + 64) * rr / 127, y + vs_gfx_isin(ph) * rr / 127, C_B1);
+        }
+    }
+    vs_gfx_rect(x - 2, y - 6, 5, 2, C_S3);                  /* socket */
+    vs_gfx_rect(x - 3, y - 4, 7, 7, lit ? C_B4 : C_S1);
+    vs_gfx_rect(x - 2, y + 3, 5, 2, lit ? C_B3 : C_S1);
+    if (lit) vs_gfx_rect(x - 1, y - 2, 3, 3, C_FLASH);
+    *bx = x; *by = y;
+}
+
+static void scene_moths(uint32_t now, int bx, int by)
+{
+    int hats = (int)(vs_track_activity(3) > vs_track_activity(4) ? vs_track_activity(3) : vs_track_activity(4));
+    for (int i = 0; i < 9; ++i) {
+        int speed = 3 + i % 3 + hats / 50;
+        int ph = (int)(now / 16u) * speed / 4 + i * 29;
+        int r = 9 + (i % 3) * 6 + hats / 30 + (int)(vs_gfx_rand() % (uint32_t)(1 + hats / 40));
+        int x = bx + vs_gfx_isin(ph + 64) * r / 127, y = by + vs_gfx_isin(ph) * r / 160;
+        int flap = (int)((now / 60u + (unsigned)i) & 1u);
+        vs_gfx_rect(x, y, 2, 2, C_B2);
+        vs_gfx_rect(x - 2, y - (flap ? 1 : 0), 2, flap ? 2 : 1, C_B1);
+        vs_gfx_rect(x + 2, y - (flap ? 1 : 0), 2, flap ? 2 : 1, C_B1);
+    }
+}
+
+/* The Usher, twice the size: hood of velvet folds, a face of static, two eyes. */
+static void scene_usher(uint32_t now, int cx, int top)
+{
+    const int S = 2, W = 46, H = 52;
+    int kick = (int)vs_track_activity(0);
+    for (int y = 0; y < H; ++y) {
+        int hw = y < 22 ? 19 * vs_gfx_isin(y * 64 / 22) / 127 + 2 : 21 + (y - 22) / 3;
+        if (hw > W / 2) hw = W / 2;
+        for (int x = -hw; x < hw; ++x) {
+            int f = vs_gfx_isin((x + 40) * 22 + y * 2 + (int)(now / 40u)) / 42;
+            int shade = 4 + f - (y < 3 ? 2 : 0) + (y > H - 8 ? -1 : 0);
+            if (shade < 1) shade = 1;
+            if (shade > 8) shade = 8;
+            vs_gfx_rect(cx + x * S, top + y * S, S, S, (uint8_t)(C_V1 + shade - 1));
+        }
+    }
+    int speak = (int)(vs_track_activity(0) + vs_track_activity(1)) / 64;
+    for (int y = -13; y <= 13; ++y)
+        for (int x = -9; x <= 9; ++x)
+            if (x * x * 169 + y * y * 81 <= 169 * 81) {
+                uint32_t r = vs_gfx_rand();
+                uint8_t c = C_BLACK;
+                if ((r & 15u) < (uint32_t)(1 + speak)) c = (r >> 8 & 1u) ? C_S1 : C_S2;
+                vs_gfx_rect(cx + x * S, top + (25 + y) * S, S, S, c);
+            }
+    int blink = (now % 5200u) < 130u, ey = top + 22 * S;
+    if (blink) { vs_gfx_hline(cx - 12, ey + 2, 6, C_V5); vs_gfx_hline(cx + 6, ey + 2, 6, C_V5); return; }
+    if (kick > 150) {                                      /* flare: a halo that grows with the kick */
+        int g = 2 + kick / 64;
+        vs_gfx_rect(cx - 12 - g, ey - g, 6 + 2 * g, 4 + 2 * g, C_V9);
+        vs_gfx_rect(cx + 6 - g, ey - g, 6 + 2 * g, 4 + 2 * g, C_V9);
+    }
+    uint8_t eye = kick > 190 ? C_FLASH : (kick > 90 ? C_RED : C_V8);
+    vs_gfx_rect(cx - 12, ey, 6, 4, eye); vs_gfx_rect(cx + 6, ey, 6, 4, eye);
+}
+
+/* The Crawler: a scuttling thing of scrap and rivets with one red eye.
+ * It wanders the floor, bolts on snare hits, and clicks to itself. */
+static void scene_crawler(uint32_t now)
+{
+    int snare = (int)vs_track_activity(1);
+    if (snare > 180 && ui.snare_prev <= 180) {             /* rising edge: bolt */
+        ui.crawl_burst_until = now + 450u;
+        if ((vs_gfx_rand() & 3u) == 0) ui.crawl_talk_until = now + 1200u;
+    }
+    ui.snare_prev = (uint8_t)snare;
+    if (!ui.crawl_dir) { ui.crawl_dir = 1; ui.crawl_x = 40; ui.crawl_at = now; }
+    int burst = (int32_t)(ui.crawl_burst_until - now) > 0;
+    while ((int32_t)(now - ui.crawl_at) >= 20) {
+        ui.crawl_at += 20u;
+        ui.crawl_x += ui.crawl_dir * (burst ? 3 : ((now / 900u) % 3u == 0 ? 0 : 1));   /* pauses, then creeps */
+        if (ui.crawl_x > CX1 - 18) { ui.crawl_x = CX1 - 18; ui.crawl_dir = -1; }
+        if (ui.crawl_x < CX0 + 14) { ui.crawl_x = CX0 + 14; ui.crawl_dir = 1; }
+    }
+    if ((now % 6400u) < 900u) ui.crawl_talk_until = ui.crawl_talk_until > now ? ui.crawl_talk_until : now + 200u;
+    int x = ui.crawl_x, y = 196, step = (int)((now / (burst ? 40u : 110u)) & 1u);
+    for (int k = -1; k <= 1; ++k) {                         /* six legs, alternating gait */
+        int lift = ((k + 1 + step) & 1) ? 2 : 0;
+        vs_gfx_line(x + k * 4, y + 2, x + k * 6 - 4, y + 7 - lift, C_S3);
+        vs_gfx_line(x + k * 4, y + 2, x + k * 6 + 4, y + 7 - (2 - lift), C_S3);
+    }
+    vs_gfx_rect(x - 8, y - 3, 17, 6, C_S2);                 /* body: scrap plate */
+    vs_gfx_rect(x - 6, y - 5, 13, 2, C_S3);
+    vs_gfx_pixel(x - 6, y - 1, C_S4); vs_gfx_pixel(x + 6, y - 1, C_S4); vs_gfx_pixel(x, y + 1, C_S4);
+    int ex = x + ui.crawl_dir * 7;
+    int eye_on = (now % 2300u) > 120u;
+    vs_gfx_rect(ex - 1, y - 2, 3, 3, eye_on ? (burst ? C_FLASH : C_RED) : C_S1);
+    if ((int32_t)(ui.crawl_talk_until - now) > 0) {        /* it chatters */
+        static const char *const talk[4] = { "TK TK TK", "KLIK", "TIKTIKTIK", "SKRT" };
+        const char *t = talk[(now / 1200u) % 4u];
+        int w = vs_gfx_text_width(t, 1) + 6, bx = x - w / 2, by = y - 18;
+        if (bx < CX0 + 2) bx = CX0 + 2;
+        if (bx + w > CX1 - 2) bx = CX1 - 2 - w;
+        vs_gfx_rect(bx, by, w, 11, C_B1);
+        vs_gfx_frame(bx, by, w, 11, C_B3);
+        vs_gfx_line(x, by + 11, x - ui.crawl_dir * 3, y - 6, C_B3);
+        vs_gfx_text(bx + 3, by + 2, t, C_BLACK, 1);
+    }
+}
+
+static void draw_room(uint32_t now)
+{
+    int kick = (int)vs_track_activity(0), peak = (int)vs_output_peak();
+    vs_gfx_clear(C_VOID);
+    static_noise(CX0, 18, CX1 - CX0, 204, 160 + peak * 2);
+    scene_flames(now);
+    int sway = (int)(now / 30u);
+    curtain(0, CX0, 0, VS_H, sway, 0);
+    curtain(CX1, VS_W - CX1, 0, VS_H, sway + 90, 7);
+    int bx, by;
+    scene_bulb(now, &bx, &by);
+    scene_moths(now, bx, by);
+    scene_usher(now, VS_W / 2 + 14, 30);
+    /* what the Usher says */
+    int speaking;
+    const char *say = usher_say(now, &speaking);
+    static const char *shown; static uint32_t shown_at;
+    if (say != shown) { shown = say; shown_at = now; }
+    int reveal = (int)((now - shown_at) / 40u), ty = 142, n = 0, li = 0;
+    char line[26];
+    vs_gfx_rect(CX0 + 10, 138, CX1 - CX0 - 20, 38, C_BLACK);
+    vs_gfx_frame(CX0 + 10, 138, CX1 - CX0 - 20, 38, C_V4);
+    for (const char *c = say;; ++c) {
+        int end = *c == '\n' || *c == 0 || li == 24;
+        if (end || n >= reveal) {
+            line[li] = 0;
+            vs_gfx_text_center(VS_W / 2, ty, line, C_B3, 1);
+            if (!*c || n >= reveal) break;
+            ty += 11; li = 0; continue;
+        }
+        line[li++] = *c; ++n;
+    }
+    scene_crawler(now);
+    header(now);
+    vs_crt_state.shake = kick > 200 ? (int)(vs_gfx_rand() % 5u) - 2 : 0;
+}
+
 /* --- SEQ view --- */
 static void draw_seq(uint32_t now)
 {
@@ -927,6 +1118,7 @@ void vs_ui_draw(uint32_t now)
     vs_crt_state.roll_y = (int)((now / 14) % 320) - 40;
     vs_crt_state.flicker = (vs_gfx_rand() % 73u) == 0;
     vs_crt_state.invert = (int32_t)(ui.seam_until - now) > 0 && ((now / 90u) % 3u) != 0;
+    vs_crt_state.shake = 0;
     bleached = vs_state()->mparam[VS_M_TEMPO] == 66;
     int run = vs_running();
     if (ui.was_running && !run) ui.stopped_at = now;
@@ -940,6 +1132,7 @@ void vs_ui_draw(uint32_t now)
     case VIEW_SOUND: draw_sound(now); break;
     case VIEW_FX: draw_fx(now); break;
     case VIEW_FILE: draw_files(now); break;
+    case VIEW_USHER: draw_room(now); return;
     default: draw_glo(now); break;
     }
     tear(24, 190);
@@ -955,6 +1148,7 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_FX] = ui.view == VIEW_FX;
     out[VS_B_GLO] = ui.view == VIEW_GLO;
     out[VS_B_SAVE] = ui.view == VIEW_FILE;
+    out[VS_B_HOME] = ui.view == VIEW_USHER;
     struct vs_pattern *p = pat();
     unsigned pos = vs_track_position((unsigned)ui.track);
     for (int i = 0; i < 16; ++i) {

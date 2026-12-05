@@ -363,12 +363,12 @@ static void recompute_master(void)
 /* ------------------------------------------------------------------ */
 static const uint8_t default_kit[VS_TRACKS][VS_NPARAM] = {
     /* TUN DEC PAM PDE  HLD SUB SNP RES  RAT IDX FMD FDB  NZ  NZT NZD NZC  CLK PUN ACC VAR  DRV TYP SHP BIA  BIT RTE TON MIX  CHO DLY VRB DUK  LVL PAN CHK GAT */
-    {  22,  80,  70,  70,    0,  45,  55,  20,   20,  25,  50,  10,    5,   0,  20,  64,   70,  70,  64,   0,   55,  10,  20,  64,    0,   0, 100, 127,    0,   0,  10,   0,  110,  64,   0,   0 }, /* KICK */
-    {  60,  59,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  71,  85,   50,  50,  64,   0,   60,  90,  40,  80,    0,   0, 110, 127,    0,  20,  70,  40,   95,  64,   0,   0 }, /* SNAR */
+    {  20,  90,  72,  72,   14,  75,  60,  25,   20,  22,  50,  10,    5,   0,  20,  64,   70,  80,  64,   0,   62,  10,  40,  64,    0,   0,  95, 127,    0,   0,   6,   0,  118,  64,   0,   0 }, /* KICK */
+    {  60,  59,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  71,  85,   50,  50,  64,   0,   70,  90,  40,  80,    0,   0, 110, 127,    0,  20,  75,  40,   95,  64,   0,   0 }, /* SNAR */
     {  75,  73,   5,  45,    0,   0,   0,  40,   74,  85,  69,  50,   10, 110,  30,  90,   45,  45,  64,   0,   35,  50,  30,  64,   20,  10,  95, 127,   40,  50,  40,  50,   80,  40,   0,   0 }, /* CLNG */
     { 100,  35,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  35, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,   0,  10,  30,   64,  80,  40,   0 }, /* HATC */
     { 100,  67,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  69, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,  10,  20,  30,   62,  84,  40,   0 }, /* HATO */
-    {  42,  78,  45,  65,    0,  25,  50,  25,   20,  40,  59,  20,   15,   0,  40,  50,   40,  40,  64,   0,   50,  30,   0,  64,    0,   0,  90, 127,   30,  60,  40,  30,   85,  50,   0,   0 }, /* TOM */
+    {  36,  86,  50,  62,    0,  35,  55,  25,   20,  40,  59,  20,   15,   0,  40,  50,   40,  40,  64,   0,   70,  30,  30,  64,    0,   0,  85, 127,   30,  20,  45,  30,   92,  50,   0,   0 }, /* TOM */
     {  95, 101,   0,  10,    0,   0,   0,   0,  116,  90,  90,  70,  100,  64, 100, 122,   25,  10,  70,  20,   25,  10,  30,  64,    0,   0, 122, 127,   30,  15,  45,  30,   72,  96,   0,   0 }, /* CYMB */
     {  35,  55,  50,  50,    0,  20,  70,  30,    4,  50,  30, 100,  110,   0,  59,  30,  100, 100,  64,   0,   90,  70,  90,  64,   60,  30,  80, 127,    0,  10,  80,  20,   85,  64,   0,  40 }, /* STMP */
 };
@@ -378,7 +378,7 @@ static const uint8_t default_master[VS_NMPARAM] = {
     90, 60, 50, 80,      /* reverb */
     0, 10, 0, 64,        /* master dirt */
     0, 120, 127, 104,    /* output: bits, tone, mix, out */
-    132, 0, 16, 0        /* tempo, swing, (length), (pattern) */
+    124, 0, 16, 0        /* tempo, swing, (length), (pattern) */
 };
 
 #define ON  VS_STEP_ON
@@ -400,31 +400,60 @@ static void load_demo(void)
             for (unsigned s = 0; s < VS_MAX_STEPS; ++s) st.pattern[i].steps[t][s] = 0;
         }
     }
+    /* Pattern 1, EBM drive: four-on-the-floor kick with a pickup, snare
+     * layered with a noise blast, driving offbeat hats, tom stabs, and a
+     * 12-step clang that drifts against the bar. */
     struct vs_pattern *p = &st.pattern[0];
-    static const uint8_t kick[16] = { ACC,0,0,0, ON,0,0,ON, ACC,0,0,0, ON,0,0,0 };
-    static const uint8_t snar[16] = { 0,0,0,0, ACC,0,0,0, 0,0,0,0, ACC,0,0,ON };
-    static const uint8_t clng[12] = { 0,0,ON,0, 0,0,ACC,0, 0,ON,0,ON };
-    static const uint8_t hatc[16] = { ON,ON,0,ON, ON,ON,0,ON, ON,ON,0,ON, ON,ON,0,R3 };
-    static const uint8_t hato[16] = { 0,0,ON,0, 0,0,ON,0, 0,0,ON,0, 0,0,ACC,0 };
-    uint8_t tom[34] = {0}; tom[10] = ON; tom[11] = ACC; tom[14] = ON; tom[27] = ON; tom[30] = R2; tom[33] = ON;
-    uint8_t cymb[32] = {0}; cymb[0] = ACC; cymb[22] = ON;
-    uint8_t stmp[32] = {0}; stmp[4] = ACC; stmp[20] = ON; stmp[28] = ON; stmp[30] = R2;
+    static const uint8_t kick[16] = { ACC,0,0,0, ON,0,0,0, ACC,0,0,0, ON,0,0,ON };
+    static const uint8_t snar[16] = { 0,0,0,0, ACC,0,0,0, 0,0,0,0, ACC,0,0,0 };
+    static const uint8_t stmp[16] = { 0,0,0,0, ACC,0,0,0, 0,0,0,0, ACC,0,0,0 };
+    static const uint8_t hatc[16] = { 0,ON,0,ON, 0,ON,0,ON, 0,ON,0,ON, 0,ON,0,R2 };
+    static const uint8_t hato[16] = { 0,0,ON,0, 0,0,ACC,0, 0,0,ON,0, 0,0,ACC,0 };
+    static const uint8_t tom[16]  = { 0,0,0,0, 0,0,0,ON, 0,0,ON,ACC, 0,0,0,0 };
+    static const uint8_t clng[12] = { 0,0,0,ON, 0,0,0,ACC, 0,0,ON,0 };
+    uint8_t cymb[32] = {0}; cymb[0] = ACC;
     set_steps(p, 0, 16, kick, 16);
     set_steps(p, 1, 16, snar, 16);
     set_steps(p, 2, 12, clng, 12);
     set_steps(p, 3, 16, hatc, 16);
     set_steps(p, 4, 16, hato, 16);
-    set_steps(p, 5, 34, tom, 34);
+    set_steps(p, 5, 16, tom, 16);
     set_steps(p, 6, 32, cymb, 32);
-    set_steps(p, 7, 32, stmp, 32);
+    set_steps(p, 7, 16, stmp, 16);
 
-    /* Pattern 2: the same machine, pushed harder. */
-    st.pattern[1] = st.pattern[0];
+    /* Pattern 2, tribal blowout: syncopated kick against pounding tom rolls. */
     struct vs_pattern *q = &st.pattern[1];
-    static const uint8_t kick2[16] = { ACC,0,ON,0, ACC,0,ON,0, ACC,0,ON,0, ACC,0,R2,R3 };
-    static const uint8_t snar2[16] = { 0,0,0,0, ACC,0,0,ON, 0,0,0,0, ACC,0,R3,R3 };
+    static const uint8_t kick2[16] = { ACC,0,0,ON, 0,0,ACC,0, 0,ON,0,0, ACC,0,R2,0 };
+    static const uint8_t tom2[16]  = { ON,0,ON,0, ON,ON,0,ON, 0,ON,0,ON, ACC,R2,ON,R3 };
+    static const uint8_t snar2[16] = { 0,0,0,0, ACC,0,0,0, 0,0,0,0, ACC,0,0,R3 };
+    static const uint8_t stmp2[16] = { 0,0,0,0, ON,0,0,0, 0,0,0,0, ACC,0,R2,0 };
+    static const uint8_t hatc2[16] = { ON,ACC,ON,ACC, ON,ACC,ON,R2, ON,ACC,ON,ACC, ON,ACC,ON,R3 };
+    static const uint8_t hato2[16] = { 0,0,ON,0, 0,0,0,0, 0,0,ON,0, 0,0,0,0 };
+    static const uint8_t clng2[16] = { 0,0,0,0, 0,0,ON,0, 0,0,0,0, 0,0,ACC,0 };
+    uint8_t cymb2[32] = {0}; cymb2[0] = ACC; cymb2[16] = ON;
     set_steps(q, 0, 16, kick2, 16);
     set_steps(q, 1, 16, snar2, 16);
+    set_steps(q, 2, 16, clng2, 16);
+    set_steps(q, 3, 16, hatc2, 16);
+    set_steps(q, 4, 16, hato2, 16);
+    set_steps(q, 5, 16, tom2, 16);
+    set_steps(q, 6, 32, cymb2, 32);
+    set_steps(q, 7, 16, stmp2, 16);
+
+    /* Pattern 3, boom: half time, room for the kick to ring. */
+    struct vs_pattern *r = &st.pattern[2];
+    static const uint8_t kick3[16] = { ACC,0,0,0, 0,0,0,0, 0,0,ON,0, 0,0,0,0 };
+    static const uint8_t snar3[16] = { 0,0,0,0, 0,0,0,0, ACC,0,0,0, 0,0,0,0 };
+    static const uint8_t stmp3[16] = { 0,0,0,0, 0,0,0,0, ACC,0,0,0, 0,0,0,0 };
+    static const uint8_t hatc3[16] = { 0,0,0,0, ON,0,0,0, 0,0,0,0, ON,0,0,0 };
+    static const uint8_t tom3[16]  = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,R3,0 };
+    uint8_t cymb3[32] = {0}; cymb3[0] = ACC;
+    set_steps(r, 0, 16, kick3, 16);
+    set_steps(r, 1, 16, snar3, 16);
+    set_steps(r, 3, 16, hatc3, 16);
+    set_steps(r, 5, 16, tom3, 16);
+    set_steps(r, 6, 32, cymb3, 32);
+    set_steps(r, 7, 16, stmp3, 16);
 }
 
 void vs_engine_load_defaults(void)

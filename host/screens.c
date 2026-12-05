@@ -94,6 +94,11 @@ int main(void)
     in.enc[5] = 3; step();                      /* first letter: U -> X */
     press_button(VS_B_SAVE);                    /* SAVE again: store */
     tick_ms(300); dump("files");
+    /* The Usher's room: HOME while the beat plays; capture a few moments */
+    press_button(VS_B_SEQ); press_button(VS_B_HOME);
+    tick_ms(700); dump("room_a");
+    tick_ms(230); dump("room_b");
+    tick_ms(410); dump("room_c");
     printf("ok\n");
     return 0;
 }

@@ -4,7 +4,7 @@
 
 uint8_t vs_fb[VS_W * VS_H];
 uint8_t vs_scratch[VS_SCRATCH_BYTES] __attribute__((aligned(4)));
-struct vs_crt vs_crt_state = { -40, 0, 0 };
+struct vs_crt vs_crt_state = { -40, 0, 0, 0 };
 
 static const uint8_t palette_rgb[VS_NCOLORS][3] = {
     {0, 0, 0},
@@ -147,7 +147,11 @@ void vs_gfx_row_rgb565(int y, uint16_t *out)
         lut[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
     }
     const uint8_t *src = &vs_fb[y * VS_W];
-    for (int x = 0; x < VS_W; ++x) out[x] = lut[src[x] < VS_NCOLORS ? src[x] : 0];
+    int sh = vs_crt_state.shake;
+    for (int x = 0; x < VS_W; ++x) {
+        int sx = x - sh; if (sx < 0) sx = 0; if (sx >= VS_W) sx = VS_W - 1;
+        out[x] = lut[src[sx] < VS_NCOLORS ? src[sx] : 0];
+    }
 }
 
 void vs_gfx_row_rgba(int y, uint8_t *out)
@@ -158,8 +162,10 @@ void vs_gfx_row_rgba(int y, uint8_t *out)
         lut[i][0] = (uint8_t)r; lut[i][1] = (uint8_t)g; lut[i][2] = (uint8_t)b;
     }
     const uint8_t *src = &vs_fb[y * VS_W];
+    int sh = vs_crt_state.shake;
     for (int x = 0; x < VS_W; ++x) {
-        const uint8_t *c = lut[src[x] < VS_NCOLORS ? src[x] : 0];
+        int sx = x - sh; if (sx < 0) sx = 0; if (sx >= VS_W) sx = VS_W - 1;
+        const uint8_t *c = lut[src[sx] < VS_NCOLORS ? src[sx] : 0];
         out[4 * x] = c[0]; out[4 * x + 1] = c[1]; out[4 * x + 2] = c[2]; out[4 * x + 3] = 255;
     }
 }

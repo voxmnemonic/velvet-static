@@ -25,7 +25,7 @@ extern uint8_t vs_fb[VS_W * VS_H];
 extern uint8_t vs_scratch[VS_SCRATCH_BYTES];
 
 /* Effects applied while converting rows (scanlines, roll bar, flicker). */
-struct vs_crt { int roll_y; int flicker; int invert; };
+struct vs_crt { int roll_y; int flicker; int invert; int shake; };
 extern struct vs_crt vs_crt_state;
 
 void vs_gfx_clear(uint8_t c);
