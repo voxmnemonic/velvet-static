@@ -157,9 +157,25 @@ static void health_check(uint32_t now)
     }
 }
 
+/* ---------------- SDK link contract ----------------
+ * fm1_open's Build.ps1 (hash-pinned) requires these runtime symbols to be in
+ * the image. The stock screen reached them through its Bluetooth menu; this
+ * one does not, so keep them referenced or the linker drops them. */
+void *volatile vs_sdk_keep;
+static void sdk_keep(void)
+{
+    static void *const keep[] = {
+        (void *)fm1_ble_set_role, (void *)fm1_ble_scan, (void *)fm1_ble_connect,
+        (void *)fm1_ble_disconnect, (void *)fm1_ble_get_status, (void *)fm1_ble_get_device,
+        (void *)fm1_ble_forget_bonds, (void *)fm1_bluetooth_configure, (void *)fm1_bluetooth_get_status,
+    };
+    for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; ++i) vs_sdk_keep = keep[i];
+}
+
 /* ---------------- SDK entry points ---------------- */
 void groove_screen_init(void)
 {
+    sdk_keep();
     fm1_controls_init();
     for (unsigned key = 0; key < 41; ++key) fm1_led_set(key, 0);
     memset(led_shown, 0, sizeof led_shown);

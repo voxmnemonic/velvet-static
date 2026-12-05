@@ -189,7 +189,7 @@ static volatile uint8_t skip_valid[VS_TRACKS];
 /* FX buffers */
 #define CHO_SIZE 2048u
 #define DLY_SIZE 32768u
-static float cho_buf[CHO_SIZE]; static unsigned cho_w; static uint32_t cho_lfo;
+static int16_t cho_buf[CHO_SIZE];   /* 16-bit to spare RAM */ static unsigned cho_w; static uint32_t cho_lfo;
 /* Delay lines store companded 8-bit samples (square-root law): half the RAM
  * of 16-bit for the same 0.74 s, with a little extra grit in the repeats. */
 static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
@@ -211,8 +211,8 @@ static float dly_cur = 11025.0f, dly_lp_l, dly_lp_r;
 static const uint16_t comb_len[4] VS_AUDIO_DATA = { 1116, 1188, 1277, 1356 };
 static const uint16_t ap_len[2] VS_AUDIO_DATA = { 556, 441 };
 #define SPREAD 23
-static float comb_buf[2][4][1356 + SPREAD];
-static float ap_buf[2][2][556 + SPREAD];
+static int16_t comb_buf[2][4][1356 + SPREAD];   /* 16-bit, scale 1/8192 */
+static int16_t ap_buf[2][2][556 + SPREAD];
 static unsigned comb_i[2][4], ap_i[2][2];
 static float comb_lp[2][4];
 static float gate_env, gate_gain; static int gate_timer;
@@ -775,7 +775,7 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
         if (voice[0].amp <= 0) duck_env *= 0.9997f;
 
         /* chorus: two modulated taps */
-        cho_buf[cho_w] = cho_in;
+        cho_buf[cho_w] = (int16_t)(clampf(cho_in, -1.9f, 1.9f) * 16384.0f);
         cho_lfo += (uint32_t)m.ch_rate;
         float cl, cr;
         {
@@ -784,8 +784,9 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             float r1 = (float)cho_w - d1 + (float)CHO_SIZE, r2 = (float)cho_w - d2 + (float)CHO_SIZE;
             unsigned i1 = (unsigned)r1, i2 = (unsigned)r2;
             float f1 = r1 - (float)i1, f2 = r2 - (float)i2;
-            float a1 = cho_buf[i1 & (CHO_SIZE - 1)], b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)];
-            float a2 = cho_buf[i2 & (CHO_SIZE - 1)], b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)];
+            const float k = 1.0f / 16384.0f;
+            float a1 = cho_buf[i1 & (CHO_SIZE - 1)] * k, b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)] * k;
+            float a2 = cho_buf[i2 & (CHO_SIZE - 1)] * k, b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)] * k;
             cl = (a1 + (b1 - a1) * f1) * m.ch_ret;
             cr = (a2 + (b2 - a2) * f2) * m.ch_ret;
         }
@@ -818,20 +819,20 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
                 float acc = 0;
                 for (unsigned k = 0; k < 4; ++k) {
                     unsigned len = comb_len[k] + (ch ? SPREAD : 0);
-                    float *b = comb_buf[ch][k];
+                    int16_t *b = comb_buf[ch][k];
                     unsigned i = comb_i[ch][k];
-                    float o = b[i];
+                    float o = (float)b[i] * (1.0f / 8192.0f);
                     comb_lp[ch][k] = o + (comb_lp[ch][k] - o) * m.rv_damp;
-                    b[i] = in + comb_lp[ch][k] * m.rv_fb;
+                    b[i] = (int16_t)(clampf(in + comb_lp[ch][k] * m.rv_fb, -3.99f, 3.99f) * 8192.0f);
                     comb_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
                     acc += o;
                 }
                 for (unsigned k = 0; k < 2; ++k) {
                     unsigned len = ap_len[k] + (ch ? SPREAD : 0);
-                    float *b = ap_buf[ch][k];
+                    int16_t *b = ap_buf[ch][k];
                     unsigned i = ap_i[ch][k];
-                    float o = b[i];
-                    b[i] = acc + o * 0.5f;
+                    float o = (float)b[i] * (1.0f / 8192.0f);
+                    b[i] = (int16_t)(clampf(acc + o * 0.5f, -3.99f, 3.99f) * 8192.0f);
                     acc = o - acc;
                     ap_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
                 }

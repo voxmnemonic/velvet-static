@@ -80,6 +80,23 @@ jobs:
           ./sdk/Build.ps1 -FirmwareOnly
           if ($LASTEXITCODE) { throw "Build.ps1 failed ($LASTEXITCODE)" }
 
+      - name: Link map (also on failure, for RAM sizing)
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force diag | Out-Null
+          $b = 'build/fm1-velvet-static/build/dx7'
+          foreach ($f in 'sdk.map','firmware-report.json') { if (Test-Path "$b/$f") { Copy-Item "$b/$f" diag/ } }
+          if (Test-Path "$b/sdk.elf") {
+            & "$env:FM1_PI32_TOOLCHAIN\bin\llvm-nm.exe" --print-size --size-sort "$b/sdk.elf" > diag/symbols.txt
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-${{ github.sha }}
+          path: diag/
+          if-no-files-found: ignore
+
       - name: Collect
         id: collect
         shell: pwsh

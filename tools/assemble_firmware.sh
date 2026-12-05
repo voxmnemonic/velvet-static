@@ -44,14 +44,18 @@ def patch(rel, pairs):
     p.write_text(s, encoding='utf-8', newline='')
 
 patch("app/board/audio.c", [
-    ('#include "audio_output.h"\n', '#include "audio_output.h"\n#include "velvet/vs_engine.h"\n'),
+    ('#include "audio_output.h"\n', '#include "audio_output.h"\n#include "velvet/vs_engine.h"\n'
+     'volatile unsigned vs_stock_engine;   /* never set: keeps fm1_engine_render linked */\n'),
     ("    /* The library renders the instrument; APP mixes external audio. */\n"
      "    if (fm1_engine_render(rendered, FM1_BLOCK_FRAMES) != 0) {\n"
      "        ++statistics.overruns;\n"
      "        return;\n"
      "    }\n",
-     "    /* Velvet Static renders the instrument; APP mixes external audio. */\n"
-     "    vs_render(rendered, FM1_BLOCK_FRAMES);\n"),
+     "    /* Velvet Static renders the instrument; APP mixes external audio.\n"
+     "     * The stock engine stays linked (Build.ps1 requires it in SRAM) but\n"
+     "     * never runs: vs_stock_engine is always 0. */\n"
+     "    if (vs_stock_engine) { if (fm1_engine_render(rendered, FM1_BLOCK_FRAMES) != 0) return; }\n"
+     "    else vs_render(rendered, FM1_BLOCK_FRAMES);\n"),
 ])
 patch("app/midi_router.c", [
     ("void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)\n{",

@@ -29,6 +29,16 @@ int fm1_screen_pending(void) { return 0; }
 int fm1_screen_submit(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t *p, size_t c) { (void)x;(void)y;(void)w;(void)h;(void)p;(void)c; return 0; }
 uint32_t fm1_millis(void) { static uint32_t t; return t += 50; }
 void fm1_audio_stats_read(struct fm1_audio_stats *s) { memset(s, 0, sizeof *s); }
+/* Bluetooth API: only referenced (SDK link contract), never called here */
+int fm1_ble_set_role(enum fm1_ble_role r) { (void)r; return 0; }
+int fm1_ble_scan(void) { return 0; }
+int fm1_ble_connect(unsigned i) { (void)i; return 0; }
+int fm1_ble_disconnect(void) { return 0; }
+int fm1_ble_forget_bonds(void) { return 0; }
+void fm1_ble_get_status(struct fm1_ble_status *s) { memset(s, 0, sizeof *s); }
+int fm1_ble_get_device(unsigned i, struct fm1_ble_device *d) { (void)i; memset(d, 0, sizeof *d); return -1; }
+int fm1_bluetooth_configure(unsigned f) { (void)f; return 0; }
+void fm1_bluetooth_get_status(struct fm1_bluetooth_status *s) { memset(s, 0, sizeof *s); }
 
 /* the functions under test, plus the UI hook that calls save */
 #include "../firmware/screen.c"
