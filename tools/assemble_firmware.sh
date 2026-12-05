@@ -23,7 +23,7 @@ git -C "$OUT" checkout --quiet "$FM1_OPEN_COMMIT"
 
 # 1. Engine + UI sources (shared with the host tests and the browser preview)
 mkdir -p "$OUT/app/velvet"
-cp "$HERE"/engine/vs_engine.c "$HERE"/engine/vs_engine.h "$OUT/app/velvet/"
+cp "$HERE"/engine/vs_engine.c "$HERE"/engine/vs_engine.h "$HERE"/engine/vs_tables.h "$OUT/app/velvet/"
 cp "$HERE"/ui/vs_gfx.c "$HERE"/ui/vs_gfx.h "$HERE"/ui/vs_ui.c "$HERE"/ui/vs_ui.h "$OUT/app/velvet/"
 sed -i 's|#include "../engine/vs_engine.h"|#include "vs_engine.h"|' "$OUT/app/velvet/vs_ui.c"
 if [ "$VARIANT" = noaudio ]; then

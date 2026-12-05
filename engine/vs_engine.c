@@ -1,98 +1,70 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
  * Velvet Static: FM industrial drum engine.
- * Copyright (c) 2026 Velvet Static contributors. */
+ * Copyright (c) 2026 Velvet Static contributors.
+ *
+ * Fixed-point throughout: the FM-1's audio interrupt must not touch the FPU
+ * (the stock DSP is integer-only, and float there hangs the device), so no
+ * float or double appears anywhere in this file. Conventions:
+ *   signals Q24 (1.0 = 1 << 24), envelopes/decays Q30, gains Q24 or Q16,
+ *   phases uint32 (one turn = 2^32). Mapping tables: tools/gen_tables.py. */
 #include "vs_engine.h"
 #if __has_include("vs_config.h")
 #include "vs_config.h"   /* build variants (written by assemble_firmware.sh) */
 #endif
+#include "vs_tables.h"
 
 #define VS_INLINE static inline __attribute__((always_inline))
-/* Setup math runs from Flash (never inlined into the RAM-resident render). */
-#define VS_SETUP __attribute__((noinline))
-#define VS_PI 3.14159265358979f
+
+#define Q24 (1 << 24)
+#define Q30 (1 << 30)
+#define MULQ(a, b, s) ((int32_t)(((int64_t)(a) * (int64_t)(b)) >> (s)))
+#define K_Q24(x) ((int32_t)((x) * 16777216.0 + 0.5))     /* constant folding only */
+#define K_Q30(x) ((int32_t)((x) * 1073741824.0 + 0.5))
 
 /* ------------------------------------------------------------------ */
-/* Math without libm                                                   */
+/* Integer waveshapes                                                  */
 /* ------------------------------------------------------------------ */
-static float vs_exp2(float x)            /* audio context (coefficients) */
+VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 {
-    if (!(x > -60.0f)) x = -60.0f;        /* also catches NaN */
-    if (x > 60.0f) x = 60.0f;
-    int i = (int)x; if ((float)i > x) --i;
-    float f = x - (float)i;
-    /* 2^f on [0,1): 5th-order minimax, error < 2e-7 */
-    float p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f +
-              f * (0.0096181f + f * 0.0013334f))));
-    while (i > 0) { p *= 2.0f; --i; }
-    while (i < 0) { p *= 0.5f; ++i; }
-    return p;
+    uint32_t i = phase >> 22, f = (phase >> 6) & 0xffffu;
+    int32_t a = tab_sin_q15[i], b = tab_sin_q15[i + 1];
+    return (a + (((b - a) * (int32_t)f) >> 16)) * 512;
 }
-static VS_SETUP float vs_sin_init(float x)         /* init only, x in radians */
+VS_INLINE int32_t iabs(int32_t x) { return x < 0 ? -x : x; }
+VS_INLINE int32_t clampi32(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : (x > hi ? hi : x); }
+VS_INLINE int32_t soft(int32_t x)                     /* tanh-like, Q24 in/out */
 {
-    while (x > VS_PI) x -= 2.0f * VS_PI;
-    while (x < -VS_PI) x += 2.0f * VS_PI;
-    float x2 = x * x, t = x, s = x;
-    for (int n = 1; n < 10; ++n) { t *= -x2 / (float)((2 * n) * (2 * n + 1)); s += t; }
-    return s;
+    int32_t a = iabs(x);
+    int32_t y;
+    if (a >= (4 << 24)) y = tab_soft_q24[256];
+    else {
+        uint32_t i = (uint32_t)a >> 18, f = (uint32_t)a & 0x3ffffu;
+        int32_t p = tab_soft_q24[i], q = tab_soft_q24[i + 1];
+        y = p + (int32_t)(((int64_t)(q - p) * f) >> 18);
+    }
+    return x < 0 ? -y : y;
 }
-
-#define SIN_BITS 10
-#define SIN_SIZE (1u << SIN_BITS)
-static float sin_lut[SIN_SIZE + 1];
-
-VS_INLINE float lut_sin(uint32_t phase)   /* phase: full turn = 2^32 */
+VS_INLINE int32_t root(int32_t a)                     /* sqrt on 0..1, Q24 */
 {
-    uint32_t i = phase >> (32 - SIN_BITS);
-    float frac = (float)((phase >> (32 - SIN_BITS - 12)) & 4095u) * (1.0f / 4096.0f);
-    float a = sin_lut[i];
-    return a + (sin_lut[i + 1] - a) * frac;
-}
-VS_INLINE float vs_abs(float x) { return x < 0 ? -x : x; }
-VS_INLINE float clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
-VS_INLINE float soft(float x)             /* tanh-like, exact limit at |x|>=3 */
-{
-    if (x > 3.0f) return 1.0f;
-    if (x < -3.0f) return -1.0f;
-    float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
-}
-
-/* Time constant helpers (control context). */
-static float decay_mul(float seconds)     /* multiplier reaching -60 dB */
-{
-    if (seconds < 0.0002f) seconds = 0.0002f;
-    return vs_exp2(-9.9658f / (seconds * (float)VS_SR));
-}
-static float onepole(float hz)            /* one-pole LP coefficient */
-{
-    if (hz >= 0.45f * VS_SR) return 1.0f;
-    float w = 2.0f * VS_PI * hz / (float)VS_SR;
-    /* 1 - e^-w */
-    float e = vs_exp2(-w * 1.442695f);
-    return 1.0f - e;
-}
-static float norm(int v) { return (float)v * (1.0f / 127.0f); }
-static float param_seconds(int v, float min_ms, float octaves)
-{
-    return min_ms * 0.001f * vs_exp2(norm(v) * octaves);
+    if (a <= 0) return 0;
+    if (a >= Q24) return Q24;
+    uint32_t i = (uint32_t)a >> 16, f = (uint32_t)a & 0xffffu;
+    int32_t p = tab_sqrt_q24[i], q = tab_sqrt_q24[i + 1];
+    return p + (int32_t)(((int64_t)(q - p) * f) >> 16);
 }
 
 /* ------------------------------------------------------------------ */
-/* State                                                               */
+/* Names                                                               */
 /* ------------------------------------------------------------------ */
-static const float ratio_table[16] = {
-    0.25f, 0.5f, 1.0f, 1.41f, 1.5f, 2.0f, 2.37f, 2.76f,
-    3.0f, 3.5f, 4.2f, 5.19f, 6.13f, 7.0f, 9.6f, 11.3f
-};
 static const char *const ratio_text[16] = {
     "0.25", "0.5", "1.0", "1.41", "1.5", "2.0", "2.37", "2.76",
     "3.0", "3.5", "4.2", "5.19", "6.13", "7.0", "9.6", "11.3"
 };
 static const char *const dist_text[VS_NDIST] = { "SOFT", "HARD", "FOLD", "RECT", "FUZZ", "RASP" };
 static const char *const noise_text[VS_NNOISE] = { "WHITE", "METAL", "RING" };
-/* Six square oscillators at classic metal-percussion ratios (relative to 400 Hz). */
-static const float metal_ratio[6] = { 0.513f, 0.761f, 0.924f, 1.307f, 1.350f, 2.0f };
-/* Delay divisions in 16th notes ×12 (so triplets stay integral). */
+/* Six square oscillators at classic metal-percussion ratios (Q16, re 400 Hz). */
+static const uint32_t metal_q16[6] = { 33620, 49873, 60555, 85656, 88474, 131072 };
+/* Delay divisions in 16th notes x12 (so triplets stay integral). */
 static const uint16_t div_x12[12] = { 6, 8, 12, 16, 18, 24, 32, 36, 48, 64, 72, 96 };
 static const char *const div_text[12] = {
     "1/32", "1/16T", "1/16", "1/8T", "1/16D", "1/8", "1/4T", "1/8D", "1/4", "1/2T", "1/4D", "1/2"
@@ -120,90 +92,38 @@ static const char *const mparam_names[VS_NMPARAM] = {
     "TEMPO", "SWING", "LENGTH", "PATTERN"
 };
 
+
+/* ------------------------------------------------------------------ */
+/* State                                                               */
+/* ------------------------------------------------------------------ */
 /* One dirt stage: drive -> shaper(type, shape) with bias -> wet/dry -> bits/rate. */
 struct vs_dirt {
-    float drive, bias, bias_off, shape, mix, q;
-    int type, hold;
+    int32_t drive_q16, bias, bias_off, shape, mix;   /* Q24 except drive */
+    int32_t dz_t, dz_inv, fold_mul;                   /* shape-derived, Q24 */
+    int type, shift, hold;                            /* shift: bit-crush step, 0 = off */
 };
 
-/* Display values as integers (generated from the float mappings), so that
- * formatting in the panel task never uses the FPU: the audio interrupt
- * owns all floating point. */
-static const uint16_t disp_tune_hz[128] = {
-    20, 21, 22, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35,
-    37, 38, 40, 41, 43, 45, 46, 48, 50, 52, 54, 56, 58, 61, 63, 65,
-    68, 71, 73, 76, 79, 82, 85, 89, 92, 96, 100, 103, 107, 112, 116, 120,
-    125, 130, 135, 140, 146, 152, 157, 164, 170, 177, 183, 191, 198, 206, 214, 222,
-    231, 240, 249, 259, 269, 279, 290, 301, 313, 325, 338, 351, 365, 379, 394, 409,
-    425, 442, 459, 477, 495, 514, 535, 555, 577, 599, 623, 647, 672, 698, 726, 754,
-    783, 814, 845, 878, 913, 948, 985, 1023, 1063, 1105, 1148, 1192, 1239, 1287, 1337, 1389,
-    1443, 1500, 1558, 1619, 1682, 1747, 1815, 1886, 1959, 2036, 2115, 2197, 2283, 2372, 2464, 2560
-};
-static const uint16_t disp_pdec_ms[128] = {
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5,
-    5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 10, 10,
-    11, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19, 20, 21, 22,
-    23, 24, 26, 27, 28, 30, 31, 33, 34, 36, 38, 40, 42, 44, 46, 48,
-    51, 53, 56, 59, 62, 65, 68, 72, 75, 79, 83, 87, 92, 96, 101, 106,
-    112, 117, 123, 129, 136, 143, 150, 158, 165, 174, 183, 192, 201, 211, 222, 233,
-    245, 257, 270, 284, 298, 313, 329, 346, 363, 381, 401, 421, 442, 464, 487, 512
-};
-static const uint16_t disp_decay_ms[128] = {
-    2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
-    5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 13,
-    14, 15, 15, 16, 17, 18, 20, 21, 22, 23, 25, 26, 28, 30, 32, 34,
-    36, 38, 40, 43, 45, 48, 51, 54, 58, 61, 65, 69, 73, 78, 83, 88,
-    93, 99, 105, 112, 119, 126, 134, 142, 151, 160, 170, 181, 192, 204, 216, 230,
-    244, 259, 275, 292, 310, 329, 349, 371, 394, 418, 444, 472, 501, 532, 565, 600,
-    637, 676, 718, 763, 810, 860, 913, 970, 1030, 1093, 1161, 1233, 1309, 1390, 1476, 1567,
-    1664, 1767, 1877, 1993, 2116, 2247, 2386, 2534, 2691, 2857, 3034, 3222, 3421, 3633, 3857, 4096
-};
-static const uint16_t disp_chrate_c[128] = {
-    5, 5, 5, 6, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 9,
-    9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15,
-    16, 16, 17, 18, 18, 19, 20, 20, 21, 22, 23, 24, 24, 25, 26, 27,
-    28, 29, 30, 31, 33, 34, 35, 36, 38, 39, 40, 42, 43, 45, 47, 48,
-    50, 52, 54, 56, 58, 60, 62, 65, 67, 69, 72, 75, 77, 80, 83, 86,
-    89, 92, 96, 99, 103, 107, 111, 115, 119, 123, 128, 133, 137, 143, 148, 153,
-    159, 165, 171, 177, 183, 190, 197, 204, 212, 220, 228, 236, 245, 254, 263, 273,
-    283, 293, 304, 315, 326, 338, 351, 364, 377, 391, 405, 420, 435, 451, 468, 485
-};
-
-/* Derived per-track coefficients (computed in the audio interrupt). */
+/* Derived per-track coefficients (integer, computed in the panel task). */
 struct vs_coef {
-    float freq_inc;          /* base carrier phase increment */
-    float pamt, pmul;        /* pitch env depth (linear) and decay */
-    float click, cmul, punch, vary;
-    float ratio, index, fmmul, fdbk;
-    float noise, nzmul, nz_a; int nz_hp, nz_type;
-    float metal_inc[6];
-    float amul;
-    int hold;                /* samples at full level before the decay */
-    float sub, snap;
-    float svf_a1, svf_a2, svf_a3, svf_k;
-    int gate;                /* samples before the hard cut, 0 = off */
+    uint32_t freq_inc, pamt_q16, pmul, amul, fmmul, nzmul, nz_a;   /* decays/filters Q30 */
+    uint32_t ratio_q16, metal_inc[6];
+    int32_t click, punch, vary, accent, sub, snap;                 /* Q24 */
+    int32_t index, fdbk;                                           /* Q24 turns */
+    int32_t noise;                                                 /* Q24 */
+    int nz_hp, nz_type, hold, gate, choke;
+    int32_t svf_a1, svf_a2, svf_a3;                                /* Q28 */
     struct vs_dirt d;
-    float tone_a;
-    float cho, dly, vrb, duck;
-    float level, pan_l, pan_r;
-    int choke;
-    float accent;
+    int32_t cho, dly, vrb, duck, level, pan_l, pan_r;              /* Q24 */
 };
 
 struct vs_voice {
-    uint32_t car, mod;
-    float amp, penv, mod_env, nz_env, click;
-    float fb1, fb2;
-    float nz_lp, tone_lp;
-    float dc_x, dc_y;
-    float crush_v; int crush_n;
-    float gain, drive_boost, pitch_mul;
-    float fade;              /* choke/gate fade multiplier, 1 = none */
-    uint32_t metal[6];
-    int gate_left, hold_left;
-    uint32_t sub_ph;
-    float ic1, ic2;
+    uint32_t car, mod, sub_ph, metal[6];
+    int32_t amp, penv, mod_env, nz_env, fade;                      /* Q30 */
+    int32_t click;                                                 /* Q24 level, decays */
+    int32_t fb1, fb2, nz_lp, dc_x, dc_y, ic1, ic2, crush_v;        /* Q24 */
+    int32_t gain;                                                  /* Q24 */
+    uint32_t drive_boost, pitch_mul;                               /* Q16 */
+    int crush_n, gate_left, hold_left;
     int ratchet_left, ratchet_every, ratchet_count, ratchet_vel;
 };
 
@@ -213,11 +133,11 @@ static struct vs_voice voice[VS_TRACKS];
 
 /* Master derived values */
 static struct {
-    float ch_rate, ch_depth, ch_width, ch_ret;
-    float dl_target, dl_fdbk, dl_tone_a, dl_dirt;
-    float rv_fb, rv_damp, rv_ret; int rv_gate_hold;
-    struct vs_dirt d; float tone_a, out;
-    float step_samples; float swing;
+    uint32_t ch_rate, ch_width; int32_t ch_depth_q16, ch_ret;
+    uint32_t dl_target_q16, dl_tone; int32_t dl_fdbk, dl_dirt_q16;
+    int32_t rv_fb, rv_damp, rv_ret; int rv_gate_hold;
+    struct vs_dirt d; uint32_t tone; int32_t out;
+    uint32_t step_q8; int32_t swing_q16;
 } m;
 
 /* Event rings: one per producer (panel task, MIDI task). */
@@ -226,17 +146,14 @@ static struct vs_ring ring_ui, ring_midi;
 static volatile int run_request = -1;
 static volatile unsigned perf_mask;
 static volatile uint8_t pattern_pending = 0xff;
-/* The panel task only writes integer parameters and raises these flags; the
- * audio interrupt recomputes coefficients (float) at the next block. */
-static volatile uint8_t track_dirty[VS_TRACKS], master_dirty, sin_ready, flash_busy;
-static volatile int8_t curve_target = -2;          /* -2 none, -1 master, 0..7 track */
-static int8_t curve_buf[64]; static volatile uint8_t curve_type, curve_count;
+static volatile uint8_t flash_busy;
+static volatile int8_t curve_target = -2;
 
 /* Sequencer state (audio context) */
 static int running;
 static uint32_t tick;                 /* 16th-note counter since start */
 static int countdown;                 /* samples to next tick */
-static int current_step_len;
+static int current_step_len = 5000;
 static uint32_t stutter_tick; static int stutter_on;
 static volatile uint8_t pos_view[VS_TRACKS];
 static volatile uint32_t skip_tick[VS_TRACKS];
@@ -245,219 +162,188 @@ static volatile uint8_t skip_valid[VS_TRACKS];
 /* FX buffers */
 #define CHO_SIZE 2048u
 #define DLY_SIZE 32768u
-static int16_t cho_buf[CHO_SIZE];   /* 16-bit to spare RAM */ static unsigned cho_w; static uint32_t cho_lfo;
-/* Delay lines store companded 8-bit samples (square-root law): half the RAM
- * of 16-bit for the same 0.74 s, with a little extra grit in the repeats. */
+static int16_t cho_buf[CHO_SIZE];       /* Q14 */ static unsigned cho_w; static uint32_t cho_lfo;
+/* Delay lines hold companded 8-bit samples (square law): 0.74 s in 64 KB. */
 static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
-VS_INLINE int8_t dly_enc(float x)
-{
-    float a = x < 0 ? -x : x; if (a > 1.0f) a = 1.0f;
-    float g = 0.41f + 0.59f * a;                     /* sqrt via two Newton steps */
-    if (a > 0) { g = 0.5f * (g + a / g); g = 0.5f * (g + a / g); } else g = 0;
-    int q = (int)(g * 127.0f + 0.5f);
-    return (int8_t)(x < 0 ? -q : q);
-}
-VS_INLINE float dly_dec(int8_t q)
-{
-    float g = (float)q * (1.0f / 127.0f);
-    return g < 0 ? -g * g : g * g;
-}
-static float dly_cur = 11025.0f, dly_lp_l, dly_lp_r;
+static uint32_t dly_cur = 11025u << 16; static int32_t dly_lp_l, dly_lp_r;
 
 static const uint16_t comb_len[4] VS_AUDIO_DATA = { 1116, 1188, 1277, 1356 };
 static const uint16_t ap_len[2] VS_AUDIO_DATA = { 556, 441 };
 #define SPREAD 23
-static int16_t comb_buf[2][4][1356 + SPREAD];   /* 16-bit, scale 1/8192 */
+static int16_t comb_buf[2][4][1356 + SPREAD];   /* Q13 */
 static int16_t ap_buf[2][2][556 + SPREAD];
 static unsigned comb_i[2][4], ap_i[2][2];
-static float comb_lp[2][4];
-static float gate_env, gate_gain; static int gate_timer;
+static int32_t comb_lp[2][4];
+static int32_t gate_env, gate_gain; static int gate_timer;
 
-static float duck_env;
-static float stop_gain = 1.0f; static int stop_fading;
-static float master_lp_l, master_lp_r, mdc_xl, mdc_yl, mdc_xr, mdc_yr;
+static int32_t duck_env;                         /* Q30 */
+static int32_t stop_gain = Q30; static int stop_fading;
+static int32_t master_lp_l, master_lp_r, mdc_xl, mdc_yl, mdc_xr, mdc_yr;
 static uint32_t noise_state = 0x13572468u;
 
 static int8_t scope[256]; static volatile uint8_t scope_w; static uint8_t scope_div;
 static volatile uint8_t activity[VS_TRACKS];
-static volatile uint8_t peak_view; static float peak_hold;
+static volatile uint8_t peak_view; static int32_t peak_hold;
 
 /* ------------------------------------------------------------------ */
 /* Dirt                                                                */
 /* ------------------------------------------------------------------ */
-VS_INLINE float vs_root(float a)          /* sqrt for 0..1, two Newton steps */
+VS_INLINE int32_t deadzone(int32_t x, int32_t t, int32_t inv)
 {
-    if (a <= 0) return 0;
-    float g = 0.41f + 0.59f * a;
-    g = 0.5f * (g + a / g); g = 0.5f * (g + a / g);
-    return g;
-}
-VS_INLINE float deadzone(float x, float t)
-{
-    float a = vs_abs(x);
+    int32_t a = iabs(x);
     if (a <= t) return 0;
-    a = (a - t) / (1.0f - t + 1e-6f);
+    a = MULQ(a - t, inv, 24);
     return x < 0 ? -a : a;
 }
-/* x already driven and biased; s = SHAPE 0..1. Each type's SHAPE:
+/* x already driven and biased (Q24, |x| <= 30); SHAPE per type:
  *   SOFT knee (round -> brick)   HARD crossover dead zone
  *   FOLD number of folds         RECT half-wave -> full-wave
  *   FUZZ sputter gate            RASP square root -> fourth root
  * if-chain rather than switch: no jump table in Flash-resident rodata. */
-VS_INLINE float shaper(float x, int type, float s)
+VS_INLINE int32_t shaper(int32_t x, const struct vs_dirt *d)
 {
-    if (type == VS_D_SOFT) return soft(x) * (1.0f - s) + clampf(x, -1.0f, 1.0f) * s;
-    if (type == VS_D_HARD) return clampf(deadzone(x, s * 0.4f), -1.0f, 1.0f);
+    int type = d->type; int32_t s = d->shape;
+    if (type == VS_D_SOFT) {
+        int32_t a = soft(x), b = clampi32(x, -Q24, Q24);
+        return a + MULQ(b - a, s, 24);
+    }
+    if (type == VS_D_HARD) return clampi32(deadzone(x, d->dz_t, d->dz_inv), -Q24, Q24);
     if (type == VS_D_FOLD) {
-        float y = (x * (1.0f + 3.0f * s) + 1.0f) * 0.25f;
-        int i = (int)y; if ((float)i > y) --i;
-        y -= (float)i;
-        return y < 0.5f ? y * 4.0f - 1.0f : 3.0f - y * 4.0f;
+        int32_t u = MULQ(x, d->fold_mul, 24) + Q24;     /* (x * folds + 1) */
+        int32_t y = (u >> 2) & (Q24 - 1);                /* fractional part of u / 4 */
+        return y < (Q24 >> 1) ? 4 * y - Q24 : 3 * Q24 - 4 * y;
     }
     if (type == VS_D_RECT) {
-        float h = x > 0 ? x : 0, f = vs_abs(x);
-        return soft(2.0f * (h + (f - h) * s));
+        int32_t h = x > 0 ? x : 0, f = iabs(x);
+        return soft(2 * (h + MULQ(f - h, s, 24)));
     }
     if (type == VS_D_FUZZ) {
-        float y = deadzone(x, s * 0.3f);
-        y = y > 0 ? y * 2.5f : y * 0.6f;
-        return clampf(soft(y) * 1.3f, -0.7f, 1.0f);
+        int32_t y = deadzone(x, d->dz_t, d->dz_inv);
+        y = y > 0 ? MULQ(y, K_Q24(2.5), 24) : MULQ(y, K_Q24(0.6), 24);
+        return clampi32(MULQ(soft(y), K_Q24(1.3), 24), -K_Q24(0.7), Q24);
     }
-    float a = vs_abs(x); if (a > 1.0f) a = 1.0f;
-    float r = vs_root(a);
-    r = r + (vs_root(r) - r) * s;
+    int32_t a = iabs(x); if (a > Q24) a = Q24;
+    int32_t r = root(a);
+    r = r + MULQ(root(r) - r, s, 24);
     return x < 0 ? -r : r;
 }
-VS_INLINE float dirt_static(const struct vs_dirt *d, float x, float boost)
+VS_INLINE int32_t dirt_static(const struct vs_dirt *d, int32_t x, uint32_t boost_q16)
 {
-    float wet = shaper(x * d->drive * boost + d->bias, d->type, d->shape) - d->bias_off;
-    return x + (wet - x) * d->mix;
+    int64_t g = ((int64_t)d->drive_q16 * boost_q16) >> 16;
+    int64_t driven = ((int64_t)x * g) >> 16;
+    if (driven > (30 << 24)) driven = 30 << 24;
+    if (driven < -(30 << 24)) driven = -(30 << 24);
+    int32_t wet = shaper((int32_t)driven + d->bias, d) - d->bias_off;
+    return x + MULQ(wet - x, d->mix, 24);
 }
-VS_INLINE float quantize(float x, float q)
+VS_INLINE int32_t quantize(int32_t x, int shift)
 {
-    if (q <= 0) return x;
-    float k = x / q;
-    int ki = (int)(k < 0 ? k - 0.5f : k + 0.5f);
-    return (float)ki * q;
+    if (!shift) return x;
+    int32_t step = 1 << shift;
+    return (x + (step >> 1)) & ~(step - 1);
 }
 
 static void dirt_setup(struct vs_dirt *d, int drive, int type, int shape, int bias, int mix,
-                       int bits, int rate, float max_gain)
+                       int bits, int rate, int max_gain)
 {
-    float dr = norm(drive);
-    d->drive = 1.0f + dr * dr * max_gain;
+    d->drive_q16 = 65536 + (int32_t)((int64_t)drive * drive * max_gain * 65536 / 16129);
     d->type = (type * VS_NDIST) >> 7;
-    d->shape = norm(shape);
-    d->bias = (float)(bias - 64) / 64.0f * 0.8f;
-    d->mix = norm(mix);
-    d->bias_off = shaper(d->bias, d->type, d->shape);
-    d->q = bits ? 1.0f / vs_exp2(15.0f - norm(bits) * 14.0f) : 0.0f;  /* 16 -> 2 bits */
-    float r = norm(rate);
-    d->hold = rate ? 1 + (int)(r * r * 31.0f) : 1;
+    d->shape = shape * 132104;
+    d->bias = (bias - 64) * 209715;                      /* +-0.8 */
+    d->mix = mix >= 127 ? Q24 : mix * 132104;
+    int32_t t = 0;
+    if (d->type == VS_D_HARD) t = MULQ(d->shape, K_Q24(0.4), 24);
+    if (d->type == VS_D_FUZZ) t = MULQ(d->shape, K_Q24(0.3), 24);
+    d->dz_t = t;
+    d->dz_inv = (int32_t)(((int64_t)1 << 48) / (Q24 - t + 17));
+    d->fold_mul = Q24 + 3 * d->shape;
+    d->bias_off = shaper(d->bias, d);
+    d->shift = bits ? 25 - (16 - (bits * 14 + 63) / 127) : 0;  /* 16 -> 2 bits */
+    d->hold = rate ? 1 + rate * rate * 31 / 16129 : 1;
 }
 
 /* ------------------------------------------------------------------ */
-/* Parameter mapping                                                   */
+/* Parameter mapping (panel task, integers only)                       */
 /* ------------------------------------------------------------------ */
-static void compute_pan(unsigned t, int v)
-{
-    /* equal power: angle 0..pi/2 */
-    uint32_t ph = (uint32_t)((float)v / 127.0f * 1073741824.0f); /* quarter turn */
-    coef[t].pan_r = lut_sin(ph);
-    coef[t].pan_l = lut_sin(ph + 1073741824u);
-}
-
-static VS_SETUP void recompute_track(unsigned t)
+static void recompute_track(unsigned t)
 {
     const uint8_t *p = st.param[t];
     struct vs_coef *c = &coef[t];
-    float hz = 20.0f * vs_exp2(norm(p[VS_TUNE]) * 7.0f);
-    c->freq_inc = hz / (float)VS_SR * 4294967296.0f;
-    c->amul = decay_mul(param_seconds(p[VS_DECAY], 2.0f, 11.0f));
-    c->pamt = vs_exp2(norm(p[VS_PAMT]) * 6.0f) - 1.0f;
-    c->pmul = decay_mul(param_seconds(p[VS_PDEC], 1.0f, 9.0f));
-    float h = norm(p[VS_HOLD]);
-    c->hold = p[VS_HOLD] ? (int)((0.005f + h * h * 2.0f) * VS_SR) : 0;
-    float sb = norm(p[VS_SUB]); c->sub = sb * sb * 1.2f;
-    c->snap = norm(p[VS_SNAP]);
-    c->ratio = ratio_table[p[VS_RATIO] >> 3];
-    float ix = norm(p[VS_INDEX]); c->index = ix * ix * 12.0f;
-    c->fmmul = decay_mul(param_seconds(p[VS_FMDEC], 2.0f, 11.0f));
-    c->fdbk = norm(p[VS_FDBK]) * 1.6f;
-    float nz = norm(p[VS_NOISE]); c->noise = nz * nz;
+    c->freq_inc = tab_freq_inc[p[VS_TUNE]];
+    c->amul = tab_dec_d_q30[p[VS_DECAY]];
+    c->pamt_q16 = tab_pamt_q16[p[VS_PAMT]];
+    c->pmul = tab_dec_p_q30[p[VS_PDEC]];
+    int h = p[VS_HOLD];
+    c->hold = h ? 220 + h * h * 88200 / 16129 : 0;
+    c->sub = p[VS_SUB] * p[VS_SUB] * 1248;
+    c->snap = p[VS_SNAP] * 132104;
+    c->ratio_q16 = tab_ratio_q16[p[VS_RATIO] >> 3];
+    c->index = p[VS_INDEX] * p[VS_INDEX] * 1987;          /* 12 rad max, in turns */
+    c->fmmul = tab_dec_d_q30[p[VS_FMDEC]];
+    c->fdbk = p[VS_FDBK] * 33641;                          /* 1.6 rad max, in turns */
+    c->noise = p[VS_NOISE] * p[VS_NOISE] * 1040;
     c->nz_type = (p[VS_NZTYPE] * VS_NNOISE) >> 7;
-    c->nzmul = decay_mul(param_seconds(p[VS_NZDEC], 2.0f, 11.0f));
-    int tone = p[VS_NZTONE];
-    if (tone < 64) { c->nz_hp = 0; c->nz_a = onepole(300.0f * vs_exp2((float)tone / 64.0f * 5.0f)); }
-    else { c->nz_hp = 1; c->nz_a = onepole(300.0f * vs_exp2((float)(tone - 64) / 63.0f * 5.0f)); }
+    c->nzmul = tab_dec_d_q30[p[VS_NZDEC]];
+    c->nz_a = tab_nz_a_q30[p[VS_NZTONE]];
+    c->nz_hp = p[VS_NZTONE] >= 64;
     for (unsigned k = 0; k < 6; ++k) {
-        float f = hz * metal_ratio[k] * 2.0f;
-        if (f > 0.45f * VS_SR) f = 0.45f * VS_SR;
-        c->metal_inc[k] = f / (float)VS_SR * 4294967296.0f;
+        uint64_t inc = ((uint64_t)c->freq_inc * metal_q16[k] * 2u) >> 16;
+        c->metal_inc[k] = inc > 1932735283u ? 1932735283u : (uint32_t)inc;   /* 0.45 * sr */
     }
-    float ck = norm(p[VS_CLICK]); c->click = ck * ck * 1.6f;
-    c->cmul = decay_mul(0.004f);
-    c->punch = norm(p[VS_PUNCH]) * 1.4f;
-    c->accent = norm(p[VS_ACCENT]);
-    c->vary = norm(p[VS_VARY]);
+    c->click = p[VS_CLICK] * p[VS_CLICK] * 1664;
+    c->punch = p[VS_PUNCH] * 184938;
+    c->accent = p[VS_ACCENT] * 132104;
+    c->vary = p[VS_VARY] * 132104;
     dirt_setup(&c->d, p[VS_DRIVE], p[VS_DTYPE], p[VS_SHAPE], p[VS_BIAS], p[VS_MIX],
-               p[VS_BITS], p[VS_RATE], 60.0f);
-    c->tone_a = onepole(150.0f * vs_exp2(norm(p[VS_TONE]) * 7.1f));
-    {   /* resonant low-pass (trapezoidal SVF), cutoff = TONE, resonance = RES */
-        float fc = 150.0f * vs_exp2(norm(p[VS_TONE]) * 7.1f);
-        if (fc > 0.45f * VS_SR) fc = 0.45f * VS_SR;
-        uint32_t ph = (uint32_t)(fc / (float)VS_SR * 0.5f * 4294967296.0f);   /* angle pi*fc/sr */
-        float sn = lut_sin(ph), cs = lut_sin(ph + 1073741824u);
-        float g = sn / (cs > 1e-4f ? cs : 1e-4f);
-        float k = 2.0f - 1.94f * norm(p[VS_RES]);
-        c->svf_k = k;
-        c->svf_a1 = 1.0f / (1.0f + g * (g + k));
-        c->svf_a2 = g * c->svf_a1;
-        c->svf_a3 = g * c->svf_a2;
+               p[VS_BITS], p[VS_RATE], 60);
+    {   /* resonant low-pass (trapezoidal SVF): cutoff = TONE, resonance = RES */
+        int64_t g = tab_svf_g_q16[p[VS_TONE]];
+        int64_t k = 131072 - (int64_t)p[VS_RES] * 127140 / 127;    /* 2 - 1.94 r, Q16 */
+        int64_t den = 65536 + ((g * (g + k)) >> 16);                /* Q16 */
+        int64_t a1 = ((int64_t)1 << 44) / den;                      /* Q28 */
+        c->svf_a1 = (int32_t)a1;
+        c->svf_a2 = (int32_t)((g * a1) >> 16);
+        c->svf_a3 = (int32_t)((g * c->svf_a2) >> 16);
     }
-    float s;
-    s = norm(p[VS_CHO]); c->cho = s * s;
-    s = norm(p[VS_DLY]); c->dly = s * s;
-    s = norm(p[VS_VRB]); c->vrb = s * s;
-    c->duck = norm(p[VS_DUCK]);
-    float lv = norm(p[VS_LEVEL]); c->level = lv * lv;
-    compute_pan(t, p[VS_PAN]);
+    c->cho = p[VS_CHO] * p[VS_CHO] * 1040;
+    c->dly = p[VS_DLY] * p[VS_DLY] * 1040;
+    c->vrb = p[VS_VRB] * p[VS_VRB] * 1040;
+    c->duck = p[VS_DUCK] * 132104;
+    c->level = p[VS_LEVEL] * p[VS_LEVEL] * 1040;
+    uint32_t ph = (uint32_t)p[VS_PAN] * 8454660u;           /* 0..quarter turn */
+    c->pan_r = lut_sin(ph);
+    c->pan_l = lut_sin(ph + 1073741824u);
     c->choke = (p[VS_CHOKE] * 4) >> 7;
-    float g = norm(p[VS_GATE]);
-    c->gate = p[VS_GATE] ? (int)((0.01f + g * g * 0.6f) * VS_SR) : 0;
+    int g = p[VS_GATE];
+    c->gate = g ? 441 + g * g * 26460 / 16129 : 0;
 }
 
-static void recompute_tempo(void)
-{
-    float bpm = (float)st.mparam[VS_M_TEMPO];
-    m.step_samples = (float)VS_SR * 60.0f / bpm / 4.0f;
-    m.swing = norm(st.mparam[VS_M_SWING]) * 0.33f;
-    unsigned d = (st.mparam[VS_M_DLTIME] * 12) >> 7;
-    float len = m.step_samples * (float)div_x12[d] / 12.0f;
-    if (len > (float)(DLY_SIZE - 4)) len = (float)(DLY_SIZE - 4);
-    if (len < 16.0f) len = 16.0f;
-    m.dl_target = len;
-}
-
-static VS_SETUP void recompute_master(void)
+static void recompute_master(void)
 {
     const uint8_t *p = st.mparam;
-    m.ch_rate = (0.05f * vs_exp2(norm(p[VS_M_CHRATE]) * 6.6f)) / (float)VS_SR * 4294967296.0f;
-    m.ch_depth = norm(p[VS_M_CHDEPTH]) * 0.006f * (float)VS_SR;
-    m.ch_width = norm(p[VS_M_CHWIDTH]) * 2147483648.0f;
-    float r = norm(p[VS_M_CHRET]); m.ch_ret = r * r * 1.5f;
-    m.dl_fdbk = norm(p[VS_M_DLFDBK]) * 1.1f;
-    m.dl_tone_a = onepole(300.0f * vs_exp2(norm(p[VS_M_DLTONE]) * 5.9f));
-    m.dl_dirt = 1.0f + norm(p[VS_M_DLDIRT]) * 6.0f;
-    m.rv_fb = 0.70f + norm(p[VS_M_RVSIZE]) * 0.28f;
-    m.rv_damp = norm(p[VS_M_RVDAMP]) * 0.6f;
-    m.rv_gate_hold = p[VS_M_RVGATE] ? (int)((0.02f + norm(p[VS_M_RVGATE]) * 0.4f) * VS_SR) : 0;
-    r = norm(p[VS_M_RVRET]); m.rv_ret = r * r * 1.5f;
+    m.ch_rate = tab_chorus_inc[p[VS_M_CHRATE]];
+    m.ch_depth_q16 = p[VS_M_CHDEPTH] * 136545;              /* 6 ms max, samples Q16 */
+    m.ch_width = (uint32_t)p[VS_M_CHWIDTH] * 16909320u;     /* up to half a turn */
+    m.ch_ret = p[VS_M_CHRET] * p[VS_M_CHRET] * 1560;
+    m.dl_fdbk = p[VS_M_DLFDBK] * 145315;                    /* up to 1.1 */
+    m.dl_tone = tab_dltone_q30[p[VS_M_DLTONE]];
+    m.dl_dirt_q16 = 65536 + p[VS_M_DLDIRT] * 3096;
+    m.rv_fb = K_Q24(0.70) + p[VS_M_RVSIZE] * 36990;
+    m.rv_damp = p[VS_M_RVDAMP] * 79262;
+    m.rv_gate_hold = p[VS_M_RVGATE] ? 882 + p[VS_M_RVGATE] * 17640 / 127 : 0;
+    m.rv_ret = p[VS_M_RVRET] * p[VS_M_RVRET] * 1560;
     dirt_setup(&m.d, p[VS_M_DRIVE], p[VS_M_DTYPE], p[VS_M_SHAPE], p[VS_M_BIAS], p[VS_M_MIX],
-               p[VS_M_BITS], 0, 20.0f);
-    m.tone_a = onepole(150.0f * vs_exp2(norm(p[VS_M_TONE]) * 7.1f));
-    float o = norm(p[VS_M_OUT]); m.out = o * o * 1.2f;
-    recompute_tempo();
+               p[VS_M_BITS], 0, 20);
+    m.tone = tab_tone_q30[p[VS_M_TONE]];
+    m.out = p[VS_M_OUT] * p[VS_M_OUT] * 1248;
+    unsigned bpm = p[VS_M_TEMPO] ? p[VS_M_TEMPO] : 120;
+    m.step_q8 = 169344000u / bpm;                           /* samples per 16th, Q8 */
+    m.swing_q16 = p[VS_M_SWING] * 170;                      /* up to 0.33 */
+    unsigned d = (p[VS_M_DLTIME] * 12) >> 7;
+    uint32_t len = (uint32_t)(((uint64_t)m.step_q8 * div_x12[d]) / (12u * 256u));
+    if (len > DLY_SIZE - 4) len = DLY_SIZE - 4;
+    if (len < 16) len = 16;
+    m.dl_target_q16 = len << 16;
 }
 
 /* ------------------------------------------------------------------ */
@@ -465,14 +351,14 @@ static VS_SETUP void recompute_master(void)
 /* ------------------------------------------------------------------ */
 static const uint8_t default_kit[VS_TRACKS][VS_NPARAM] = {
     /* TUN DEC PAM PDE  HLD SUB SNP RES  RAT IDX FMD FDB  NZ  NZT NZD NZC  CLK PUN ACC VAR  DRV TYP SHP BIA  BIT RTE TON MIX  CHO DLY VRB DUK  LVL PAN CHK GAT */
-    {  22,  82,  70,  70,    0,  45,  55,  20,   20,  25,  50,  10,    5,   0,  20,  64,   70,  70,  64,   0,   55,  10,  20,  64,    0,   0, 100, 127,    0,   0,  10,   0,  110,  64,   0,   0 }, /* KICK */
-    {  60,  60,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  72,  85,   50,  50,  64,   0,   60,  90,  40,  80,    0,   0, 110, 127,    0,  20,  70,  40,   95,  64,   0,   0 }, /* SNAR */
-    {  75,  75,   5,  45,    0,   0,   0,  40,   74,  85,  70,  50,   10, 110,  30,  90,   45,  45,  64,   0,   35,  50,  30,  64,   20,  10,  95, 127,   40,  50,  40,  50,   80,  40,   0,   0 }, /* CLNG */
-    { 100,  35,   0,  10,    0,   0,   0,   0,  124, 100,  60,  60,   90,  64,  35, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,   0,  10,  30,   64,  80,  40,   0 }, /* HATC */
-    { 100,  68,   0,  10,    0,   0,   0,   0,  124, 100,  60,  60,   90,  64,  70, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,  10,  20,  30,   62,  84,  40,   0 }, /* HATO */
-    {  42,  80,  45,  65,    0,  25,  50,  25,   20,  40,  60,  20,   15,   0,  40,  50,   40,  40,  64,   0,   50,  30,   0,  64,    0,   0,  90, 127,   30,  60,  40,  30,   85,  50,   0,   0 }, /* TOM */
-    {  95, 112,   0,  10,    0,   0,   0,   0,  116,  90,  95,  70,  100,  64, 110, 122,   25,  10,  70,  20,   25,  10,  30,  64,    0,   0, 122, 127,   30,  15,  45,  30,   72,  96,   0,   0 }, /* CYMB */
-    {  35,  55,  50,  50,    0,  20,  70,  30,    4,  50,  30, 100,  110,   0,  60,  30,  100, 100,  64,   0,   90,  70,  90,  64,   60,  30,  80, 127,    0,  10,  80,  20,   85,  64,   0,  40 }, /* STMP */
+    {  22,  80,  70,  70,    0,  45,  55,  20,   20,  25,  50,  10,    5,   0,  20,  64,   70,  70,  64,   0,   55,  10,  20,  64,    0,   0, 100, 127,    0,   0,  10,   0,  110,  64,   0,   0 }, /* KICK */
+    {  60,  59,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  71,  85,   50,  50,  64,   0,   60,  90,  40,  80,    0,   0, 110, 127,    0,  20,  70,  40,   95,  64,   0,   0 }, /* SNAR */
+    {  75,  73,   5,  45,    0,   0,   0,  40,   74,  85,  69,  50,   10, 110,  30,  90,   45,  45,  64,   0,   35,  50,  30,  64,   20,  10,  95, 127,   40,  50,  40,  50,   80,  40,   0,   0 }, /* CLNG */
+    { 100,  35,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  35, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,   0,  10,  30,   64,  80,  40,   0 }, /* HATC */
+    { 100,  67,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  69, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,  10,  20,  30,   62,  84,  40,   0 }, /* HATO */
+    {  42,  78,  45,  65,    0,  25,  50,  25,   20,  40,  59,  20,   15,   0,  40,  50,   40,  40,  64,   0,   50,  30,   0,  64,    0,   0,  90, 127,   30,  60,  40,  30,   85,  50,   0,   0 }, /* TOM */
+    {  95, 101,   0,  10,    0,   0,   0,   0,  116,  90,  90,  70,  100,  64, 100, 122,   25,  10,  70,  20,   25,  10,  30,  64,    0,   0, 122, 127,   30,  15,  45,  30,   72,  96,   0,   0 }, /* CYMB */
+    {  35,  55,  50,  50,    0,  20,  70,  30,    4,  50,  30, 100,  110,   0,  59,  30,  100, 100,  64,   0,   90,  70,  90,  64,   60,  30,  80, 127,    0,  10,  80,  20,   85,  64,   0,  40 }, /* STMP */
 };
 static const uint8_t default_master[VS_NMPARAM] = {
     30, 70, 100, 90,     /* chorus */
@@ -540,23 +426,31 @@ void vs_engine_load_defaults(void)
 
 void vs_engine_apply_all(void)
 {
-    for (unsigned t = 0; t < VS_TRACKS; ++t) track_dirty[t] = 1;
-    master_dirty = 1;
+    for (unsigned t = 0; t < VS_TRACKS; ++t) recompute_track(t);
+    recompute_master();
 }
 
 void vs_engine_init(void)
 {
-    for (unsigned t = 0; t < VS_TRACKS; ++t) { voice[t].fade = 1.0f; voice[t].amp = 0; }
+    for (unsigned t = 0; t < VS_TRACKS; ++t) { voice[t].fade = Q30; voice[t].amp = 0; }
     vs_engine_load_defaults();
-    vs_engine_apply_all();      /* coefficients and the sine table are built by the audio side */
+    vs_engine_apply_all();
+    dly_cur = m.dl_target_q16;
 }
 
 void vs_flash_busy(int busy) { flash_busy = (uint8_t)(busy != 0); }
 void vs_curve_request(int target) { curve_target = (int8_t)(target < 0 ? -1 : (target < VS_TRACKS ? target : 0)); }
 unsigned vs_curve_read(int8_t out[64])
 {
-    for (unsigned i = 0; i < 64; ++i) out[i] = curve_buf[i];
-    return curve_type;
+    int ct = curve_target;
+    const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
+    for (unsigned i = 0; i < 64; ++i) {
+        int32_t x = (int32_t)(((int64_t)i * 2 * Q24) / 63) - Q24;
+        int32_t y = quantize(dirt_static(d, x, 65536u), d->shift);
+        y = clampi32(y, -(Q24 + Q24 / 5), Q24 + Q24 / 5);
+        out[i] = (int8_t)(((int64_t)y * 100) >> 24);
+    }
+    return (unsigned)d->type;
 }
 
 struct vs_state *vs_state(void) { return &st; }
@@ -570,7 +464,7 @@ void vs_param_set(unsigned t, unsigned p, int v)
 {
     if (t >= VS_TRACKS || p >= VS_NPARAM) return;
     st.param[t][p] = (uint8_t)clampi(v, 0, 127);
-    track_dirty[t] = 1;
+    recompute_track(t);
 }
 
 void vs_mparam_set(unsigned p, int v)
@@ -580,7 +474,7 @@ void vs_mparam_set(unsigned p, int v)
     else if (p == VS_M_LENGTH || p == VS_M_PATTERN) return;   /* UI pseudo-params */
     else v = clampi(v, 0, 127);
     st.mparam[p] = (uint8_t)v;
-    master_dirty = 1;
+    recompute_master();
 }
 
 static void ring_push(struct vs_ring *r, unsigned t, unsigned v)
@@ -632,37 +526,39 @@ void vs_record_hit(unsigned t, unsigned accent)
 /* ------------------------------------------------------------------ */
 /* Audio                                                               */
 /* ------------------------------------------------------------------ */
-VS_INLINE float white(void)
+VS_INLINE int32_t white(void)                       /* Q24, -1..1 */
 {
     uint32_t x = noise_state;
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
     noise_state = x;
-    return (float)(int32_t)x * (1.0f / 2147483648.0f);
+    return (int32_t)x >> 7;
 }
+
+#define FADE_Q30 K_Q30(0.995)
 
 VS_INLINE void voice_trigger(unsigned t, unsigned vel, int accent_step)
 {
     struct vs_voice *v = &voice[t];
     const struct vs_coef *c = &coef[t];
-    float vn = (float)vel * (1.0f / 127.0f);
-    v->gain = 1.0f - c->accent * (1.0f - vn);
-    v->drive_boost = accent_step ? 1.0f + c->accent * 0.6f : 1.0f;
+    int32_t vn = (int32_t)vel * 132104;
+    v->gain = Q24 - MULQ(c->accent, Q24 - vn, 24);
+    v->drive_boost = accent_step ? 65536u + (uint32_t)(MULQ(c->accent, K_Q24(0.6), 24) >> 8) : 65536u;
     v->car = 0; v->mod = 0;
-    v->amp = 1.0f; v->penv = 1.0f; v->mod_env = 1.0f; v->nz_env = 1.0f;
-    v->click = c->click; v->fade = 1.0f;
+    v->amp = Q30; v->penv = Q30; v->mod_env = Q30; v->nz_env = Q30;
+    v->click = c->click; v->fade = Q30;
     v->fb1 = v->fb2 = 0;
     v->gate_left = c->gate;
     v->hold_left = c->hold;
     v->sub_ph = 0;
-    v->pitch_mul = 1.0f;
+    v->pitch_mul = 65536u;
     if (c->vary > 0) {
-        float r1 = white(), r2 = white();
-        v->pitch_mul = 1.0f + c->vary * 0.12f * r1;
-        v->gain *= 1.0f - c->vary * 0.35f * vs_abs(r2);
+        int32_t r1 = white(), r2 = white();
+        v->pitch_mul = (uint32_t)(65536 + (MULQ(c->vary, MULQ(r1, K_Q24(0.12), 24), 24) >> 8));
+        v->gain = MULQ(v->gain, Q24 - MULQ(c->vary, MULQ(iabs(r2), K_Q24(0.35), 24), 24), 24);
     }
     if (c->choke) {
         for (unsigned o = 0; o < VS_TRACKS; ++o)
-            if (o != t && coef[o].choke == c->choke) voice[o].fade = 0.995f;
+            if (o != t && coef[o].choke == c->choke) voice[o].fade = FADE_Q30;
     }
 }
 
@@ -716,7 +612,7 @@ VS_INLINE void silence_all(void)
     }
     dly_lp_l = dly_lp_r = 0; gate_env = 0; duck_env = 0;
     master_lp_l = master_lp_r = mdc_xl = mdc_yl = mdc_xr = mdc_yr = 0;
-    stop_fading = 0; stop_gain = 1.0f;
+    stop_fading = 0; stop_gain = Q30;
 }
 
 VS_INLINE void drain_ring(struct vs_ring *r)
@@ -731,42 +627,22 @@ VS_INLINE void drain_ring(struct vs_ring *r)
     }
 }
 
-/* Float setup for the audio side: sine table, dirty coefficients, display curve.
- * Called from vs_render only while Flash is idle. */
-static VS_SETUP void audio_setup(void)
+VS_INLINE int8_t dly_enc(int32_t x)                 /* Q24 -> square-law 8-bit */
 {
-    if (!sin_ready) {
-        for (unsigned i = 0; i <= SIN_SIZE; ++i)
-            sin_lut[i] = vs_sin_init(2.0f * VS_PI * (float)i / (float)SIN_SIZE);
-        sin_ready = 1;
-    }
-    for (unsigned t = 0; t < VS_TRACKS; ++t)
-        if (track_dirty[t]) { track_dirty[t] = 0; recompute_track(t); }
-    if (master_dirty) { master_dirty = 0; recompute_master(); }
-    if (curve_target != -2 && (++curve_count & 7u) == 0) {
-        int ct = curve_target;
-        const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
-        for (unsigned i = 0; i < 64; ++i) {
-            float x = -1.0f + 2.0f * (float)i / 63.0f;
-            float y = quantize(dirt_static(d, x, 1.0f), d->q);
-            y = clampf(y, -1.2f, 1.2f);
-            curve_buf[i] = (int8_t)(y * 100.0f);
-        }
-        curve_type = (uint8_t)d->type;
-    }
+    int32_t a = iabs(x); if (a > Q24) a = Q24;
+    int32_t q = (int32_t)(((int64_t)root(a) * 127 + (Q24 >> 1)) >> 24);
+    return (int8_t)(x < 0 ? -q : q);
 }
+
+#define ENV_FLOOR 107374        /* 0.0001 in Q30 */
+#define CLICK_FLOOR 1678        /* 0.0001 in Q24 */
 
 VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
 #if defined(VS_NO_AUDIO) && VS_NO_AUDIO
-    /* Diagnostic build: silence, no floating point in the interrupt at all. */
     for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0;
     return;
 #endif
-    /* Float setup lives here, in the one context that uses the FPU. Skipped
-     * while Flash is programmed: these helpers are not RAM-resident. */
-    if (!flash_busy) audio_setup();
-    if (!sin_ready) { for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0; return; }
     /* transport */
     int rq = run_request;
     if (rq >= 0) {
@@ -778,20 +654,21 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
     drain_ring(&ring_ui);
     drain_ring(&ring_midi);
     int blast = (perf_mask & VS_PERF_BLAST) != 0;
-    float act_peak[VS_TRACKS] = {0};
+    int32_t act_peak[VS_TRACKS] = {0};
 
     for (unsigned n = 0; n < frames; ++n) {
         if (running) {
             if (--countdown <= 0) {
                 int odd = (int)(tick & 1u);
-                float len = m.step_samples * (odd ? 1.0f - m.swing : 1.0f + m.swing);
-                current_step_len = (int)len; if (current_step_len < 32) current_step_len = 32;
+                int64_t sw = 65536 + (odd ? -m.swing_q16 : m.swing_q16);
+                current_step_len = (int)(((int64_t)m.step_q8 * sw) >> 24);
+                if (current_step_len < 32) current_step_len = 32;
                 countdown = current_step_len;
                 step_tick();
                 ++tick;
             }
         }
-        float dry_l = 0, dry_r = 0, cho_in = 0, dly_in = 0, vrb_in = 0;
+        int32_t dry_l = 0, dry_r = 0, cho_in = 0, dly_in = 0, vrb_in = 0;
         for (unsigned t = 0; t < VS_TRACKS; ++t) {
             struct vs_voice *v = &voice[t];
             const struct vs_coef *c = &coef[t];
@@ -799,126 +676,136 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
                 voice_trigger(t, (unsigned)v->ratchet_vel, 0);
                 --v->ratchet_left; v->ratchet_count = v->ratchet_every;
             }
-            if (v->amp < 0.0001f && v->nz_env < 0.0001f && v->click < 0.0001f) {
+            if (v->amp < ENV_FLOOR && v->nz_env < ENV_FLOOR && iabs(v->click) < CLICK_FLOOR) {
                 v->amp = v->nz_env = v->click = 0; continue;
             }
             /* pitch */
-            float pe = v->penv;
-            pe += c->snap * (pe * pe * pe - pe);          /* SNAP: faster initial drop */
-            float inc = c->freq_inc * v->pitch_mul * (1.0f + c->pamt * pe);
-            if (v->gate_left > 0 && --v->gate_left == 0) v->fade = 0.995f;
-            v->penv *= c->pmul;
+            int32_t pe = v->penv;
+            if (c->snap) {                                   /* SNAP: faster initial drop */
+                int32_t pe3 = MULQ(MULQ(pe, pe, 30), pe, 30);
+                pe += MULQ(c->snap, pe3 - pe, 24);
+            }
+            uint64_t mul = 65536u + (((uint64_t)c->pamt_q16 * (uint32_t)pe) >> 30);
+            uint64_t inc64 = ((((uint64_t)c->freq_inc * mul) >> 16) * v->pitch_mul) >> 16;
+            uint32_t inc = inc64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc64;
+            if (v->gate_left > 0 && --v->gate_left == 0) v->fade = FADE_Q30;
+            v->penv = MULQ(v->penv, c->pmul, 30);
             /* modulator with feedback */
-            float fb = (v->fb1 + v->fb2) * 0.5f * c->fdbk;
-            uint32_t mph = v->mod + (uint32_t)(int32_t)(fb * 683565275.6f); /* rad -> 2^32/2pi */
-            float mo = lut_sin(mph);
+            int32_t fb = MULQ((v->fb1 >> 1) + (v->fb2 >> 1), c->fdbk, 24);   /* turns, Q24 */
+            int32_t mo = lut_sin(v->mod + ((uint32_t)fb << 8));
             v->fb2 = v->fb1; v->fb1 = mo;
-            v->mod += (uint32_t)(inc * c->ratio);
-            float pm = mo * c->index * v->mod_env;
-            v->mod_env *= c->fmmul;
-            float car = lut_sin(v->car + (uint32_t)(int32_t)(pm * 683565275.6f));
-            v->car += (uint32_t)inc;
+            v->mod += (uint32_t)(((uint64_t)inc * c->ratio_q16) >> 16);
+            int32_t pm = MULQ(mo, MULQ(c->index, v->mod_env >> 6, 24), 24);  /* turns, Q24 */
+            v->mod_env = MULQ(v->mod_env, c->fmmul, 30);
+            int32_t car = lut_sin(v->car + ((uint32_t)pm << 8));
+            v->car += inc;
             /* noise */
-            float w = white(), src = w;
+            int32_t w = white(), src = w;
             if (c->nz_type == VS_N_METAL) {
                 int sum = 0;
                 for (unsigned k = 0; k < 6; ++k) {
-                    v->metal[k] += (uint32_t)(c->metal_inc[k] * v->pitch_mul);
+                    v->metal[k] += (uint32_t)(((uint64_t)c->metal_inc[k] * v->pitch_mul) >> 16);
                     sum += (v->metal[k] >> 31) ? 1 : -1;
                 }
-                src = (float)sum * (1.0f / 6.0f);
-            } else if (c->nz_type == VS_N_RING) src = w * car * 1.5f;
-            v->nz_lp += (src - v->nz_lp) * c->nz_a;
-            float nz = c->nz_hp ? (src - v->nz_lp) : v->nz_lp;
-            float x = car * v->amp + nz * c->noise * v->nz_env + w * v->click;
-            if (c->sub > 0) {
-                v->sub_ph += (uint32_t)(inc * 0.5f);
-                x += lut_sin(v->sub_ph) * c->sub * v->amp;
+                src = sum * 2796203;                             /* sum / 6 */
+            } else if (c->nz_type == VS_N_RING) src = MULQ(MULQ(w, car, 24), K_Q24(1.5), 24);
+            v->nz_lp += MULQ(src - v->nz_lp, c->nz_a, 30);
+            int32_t nz = c->nz_hp ? src - v->nz_lp : v->nz_lp;
+            int32_t x = MULQ(car, v->amp, 30) + MULQ(MULQ(nz, c->noise, 24), v->nz_env, 30)
+                      + MULQ(w, v->click, 24);
+            if (c->sub) {
+                v->sub_ph += inc >> 1;
+                x += MULQ(MULQ(lut_sin(v->sub_ph), c->sub, 24), v->amp, 30);
             }
-            if (v->hold_left > 0) { --v->hold_left; v->amp *= v->fade; }   /* HOLD: sustain */
-            else v->amp *= c->amul * v->fade;
-            v->nz_env *= c->nzmul * v->fade;
-            v->click *= c->cmul;
+            if (v->hold_left > 0) { --v->hold_left; v->amp = MULQ(v->amp, v->fade, 30); }   /* HOLD */
+            else v->amp = MULQ(MULQ(v->amp, c->amul, 30), v->fade, 30);
+            v->nz_env = MULQ(MULQ(v->nz_env, c->nzmul, 30), v->fade, 30);
+            v->click = MULQ(v->click, VS_CLICK_MUL_Q30, 30);
             /* dirt: shaper, then bits/rate */
-            x = dirt_static(&c->d, x, v->drive_boost * (blast ? 3.0f : 1.0f));
-            if (c->d.hold > 1 || c->d.q > 0) {
-                if (--v->crush_n <= 0) { v->crush_n = c->d.hold; v->crush_v = quantize(x, c->d.q); }
+            x = dirt_static(&c->d, x, blast ? v->drive_boost * 3u : v->drive_boost);
+            if (c->d.hold > 1 || c->d.shift) {
+                if (--v->crush_n <= 0) { v->crush_n = c->d.hold; v->crush_v = quantize(x, c->d.shift); }
                 x = v->crush_v;
             }
             {   /* TONE + RES */
-                float v3 = x - v->ic2;
-                float v1 = c->svf_a1 * v->ic1 + c->svf_a2 * v3;
-                float v2 = v->ic2 + c->svf_a2 * v->ic1 + c->svf_a3 * v3;
-                v->ic1 = 2.0f * v1 - v->ic1;
-                v->ic2 = 2.0f * v2 - v->ic2;
+                int32_t v3 = x - v->ic2;
+                int32_t v1 = MULQ(c->svf_a1, v->ic1, 28) + MULQ(c->svf_a2, v3, 28);
+                int32_t v2 = v->ic2 + MULQ(c->svf_a2, v->ic1, 28) + MULQ(c->svf_a3, v3, 28);
+                v->ic1 = 2 * v1 - v->ic1;
+                v->ic2 = 2 * v2 - v->ic2;
                 x = v2;
             }
             /* DC blocker (rectifiers and fuzz leave offset) */
-            float y = x - v->dc_x + 0.999f * v->dc_y;
+            int32_t y = x - v->dc_x + MULQ(v->dc_y, K_Q30(0.999), 30);
             v->dc_x = x; v->dc_y = y; x = y;
-            float g = c->level * v->gain * 0.42f * (1.0f + c->punch * v->penv);
-            if (t != 0) g *= 1.0f - c->duck * duck_env;
-            x *= g;
-            dry_l += x * c->pan_l; dry_r += x * c->pan_r;
-            cho_in += x * c->cho; dly_in += x * c->dly; vrb_in += x * c->vrb;
-            float a = v->amp > v->nz_env ? v->amp : v->nz_env;
+            int32_t g = MULQ(MULQ(c->level, v->gain, 24), K_Q24(0.42), 24);
+            g = MULQ(g, Q24 + MULQ(c->punch, v->penv >> 6, 24), 24);
+            if (t != 0) g = MULQ(g, Q24 - MULQ(c->duck, duck_env >> 6, 24), 24);
+            x = MULQ(x, g, 24);
+            dry_l += MULQ(x, c->pan_l, 24); dry_r += MULQ(x, c->pan_r, 24);
+            cho_in += MULQ(x, c->cho, 24); dly_in += MULQ(x, c->dly, 24); vrb_in += MULQ(x, c->vrb, 24);
+            int32_t a = v->amp > v->nz_env ? v->amp : v->nz_env;
             if (a > act_peak[t]) act_peak[t] = a;
             if (t == 0) {
-                if (v->amp > duck_env) duck_env = v->amp; else duck_env *= 0.9997f;
+                if (v->amp > duck_env) duck_env = v->amp; else duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
             }
         }
-        if (voice[0].amp <= 0) duck_env *= 0.9997f;
+        if (voice[0].amp <= 0) duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
 
         /* chorus: two modulated taps */
-        cho_buf[cho_w] = (int16_t)(clampf(cho_in, -1.9f, 1.9f) * 16384.0f);
-        cho_lfo += (uint32_t)m.ch_rate;
-        float cl, cr;
+        cho_buf[cho_w] = (int16_t)clampi32(cho_in >> 10, -32767, 32767);
+        cho_lfo += m.ch_rate;
+        int32_t cl, cr;
         {
-            float d1 = 220.0f + m.ch_depth * (0.5f + 0.5f * lut_sin(cho_lfo));
-            float d2 = 220.0f + m.ch_depth * (0.5f + 0.5f * lut_sin(cho_lfo + (uint32_t)m.ch_width));
-            float r1 = (float)cho_w - d1 + (float)CHO_SIZE, r2 = (float)cho_w - d2 + (float)CHO_SIZE;
-            unsigned i1 = (unsigned)r1, i2 = (unsigned)r2;
-            float f1 = r1 - (float)i1, f2 = r2 - (float)i2;
-            const float k = 1.0f / 16384.0f;
-            float a1 = cho_buf[i1 & (CHO_SIZE - 1)] * k, b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)] * k;
-            float a2 = cho_buf[i2 & (CHO_SIZE - 1)] * k, b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)] * k;
-            cl = (a1 + (b1 - a1) * f1) * m.ch_ret;
-            cr = (a2 + (b2 - a2) * f2) * m.ch_ret;
+            int32_t s1 = lut_sin(cho_lfo), s2 = lut_sin(cho_lfo + m.ch_width);
+            uint32_t d1 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s1) >> 1, 24);
+            uint32_t d2 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s2) >> 1, 24);
+            uint32_t r1 = ((cho_w + CHO_SIZE) << 16) - d1, r2 = ((cho_w + CHO_SIZE) << 16) - d2;
+            uint32_t i1 = r1 >> 16, i2 = r2 >> 16;
+            int32_t f1 = (int32_t)(r1 & 0xffffu), f2 = (int32_t)(r2 & 0xffffu);
+            int32_t a1 = cho_buf[i1 & (CHO_SIZE - 1)], b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)];
+            int32_t a2 = cho_buf[i2 & (CHO_SIZE - 1)], b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)];
+            cl = MULQ((a1 + (((b1 - a1) * f1) >> 16)) * 1024, m.ch_ret, 24);
+            cr = MULQ((a2 + (((b2 - a2) * f2) >> 16)) * 1024, m.ch_ret, 24);
         }
         cho_w = (cho_w + 1) & (CHO_SIZE - 1);
 
         /* ping-pong delay with dirty feedback */
-        float dl, dr;
+        int32_t dl, dr;
         {
-            dly_cur += (m.dl_target - dly_cur) * 0.0004f;
-            float rp = (float)dly_w - dly_cur + (float)DLY_SIZE;
-            unsigned i = (unsigned)rp; float f = rp - (float)i;
-            float l0 = dly_dec(dly_l[i & (DLY_SIZE - 1)]), l1 = dly_dec(dly_l[(i + 1) & (DLY_SIZE - 1)]);
-            float r0 = dly_dec(dly_r[i & (DLY_SIZE - 1)]), r1 = dly_dec(dly_r[(i + 1) & (DLY_SIZE - 1)]);
-            dl = l0 + (l1 - l0) * f;
-            dr = r0 + (r1 - r0) * f;
-            dly_lp_l += (dr - dly_lp_l) * m.dl_tone_a;
-            dly_lp_r += (dl - dly_lp_r) * m.dl_tone_a;
-            float wl = soft((dly_in + dly_lp_l * m.dl_fdbk) * m.dl_dirt) / (m.dl_dirt > 2.0f ? 1.2f : 1.0f);
-            float wr = soft((dly_lp_r * m.dl_fdbk) * m.dl_dirt) / (m.dl_dirt > 2.0f ? 1.2f : 1.0f);
+            int32_t diff = (int32_t)(m.dl_target_q16 - dly_cur);
+            dly_cur += (uint32_t)(diff >> 11);
+            uint32_t rp = ((dly_w + DLY_SIZE) << 16) - dly_cur;
+            uint32_t i = rp >> 16; int32_t f = (int32_t)(rp & 0xffffu);
+            int32_t l0 = tab_dly_dec_q24[(uint8_t)dly_l[i & (DLY_SIZE - 1)]];
+            int32_t l1 = tab_dly_dec_q24[(uint8_t)dly_l[(i + 1) & (DLY_SIZE - 1)]];
+            int32_t r0 = tab_dly_dec_q24[(uint8_t)dly_r[i & (DLY_SIZE - 1)]];
+            int32_t r1 = tab_dly_dec_q24[(uint8_t)dly_r[(i + 1) & (DLY_SIZE - 1)]];
+            dl = l0 + MULQ(l1 - l0, f, 16);
+            dr = r0 + MULQ(r1 - r0, f, 16);
+            dly_lp_l += MULQ(dr - dly_lp_l, m.dl_tone, 30);
+            dly_lp_r += MULQ(dl - dly_lp_r, m.dl_tone, 30);
+            int32_t wl = soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
+            int32_t wr = soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
+            if (m.dl_dirt_q16 > 2 * 65536) { wl = MULQ(wl, K_Q24(0.8333), 24); wr = MULQ(wr, K_Q24(0.8333), 24); }
             dly_l[dly_w] = dly_enc(wl);
             dly_r[dly_w] = dly_enc(wr);
             dly_w = (dly_w + 1) & (DLY_SIZE - 1);
         }
 
         /* reverb (comb + allpass network) with optional gate */
-        float rl = 0, rr = 0;
+        int32_t rl = 0, rr = 0;
         {
-            float in = vrb_in * 0.12f;
+            int32_t in = MULQ(vrb_in, K_Q24(0.12), 24);
             for (unsigned ch = 0; ch < 2; ++ch) {
-                float acc = 0;
+                int32_t acc = 0;
                 for (unsigned k = 0; k < 4; ++k) {
                     unsigned len = comb_len[k] + (ch ? SPREAD : 0);
                     int16_t *b = comb_buf[ch][k];
                     unsigned i = comb_i[ch][k];
-                    float o = (float)b[i] * (1.0f / 8192.0f);
-                    comb_lp[ch][k] = o + (comb_lp[ch][k] - o) * m.rv_damp;
-                    b[i] = (int16_t)(clampf(in + comb_lp[ch][k] * m.rv_fb, -3.99f, 3.99f) * 8192.0f);
+                    int32_t o = (int32_t)b[i] * 2048;
+                    comb_lp[ch][k] = o + MULQ(comb_lp[ch][k] - o, m.rv_damp, 24);
+                    b[i] = (int16_t)clampi32((in + MULQ(comb_lp[ch][k], m.rv_fb, 24)) >> 11, -32767, 32767);
                     comb_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
                     acc += o;
                 }
@@ -926,62 +813,105 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
                     unsigned len = ap_len[k] + (ch ? SPREAD : 0);
                     int16_t *b = ap_buf[ch][k];
                     unsigned i = ap_i[ch][k];
-                    float o = (float)b[i] * (1.0f / 8192.0f);
-                    b[i] = (int16_t)(clampf(acc + o * 0.5f, -3.99f, 3.99f) * 8192.0f);
+                    int32_t o = (int32_t)b[i] * 2048;
+                    b[i] = (int16_t)clampi32((acc + (o >> 1)) >> 11, -32767, 32767);
                     acc = o - acc;
                     ap_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
                 }
                 if (ch) rr = acc; else rl = acc;
             }
             if (m.rv_gate_hold) {
-                float a = vs_abs(vrb_in);
-                gate_env = a > gate_env ? a : gate_env * 0.999f;
-                if (gate_env > 0.02f) gate_timer = m.rv_gate_hold;
+                int32_t a = iabs(vrb_in);
+                gate_env = a > gate_env ? a : MULQ(gate_env, K_Q30(0.999), 30);
+                if (gate_env > K_Q24(0.02)) gate_timer = m.rv_gate_hold;
                 else if (gate_timer > 0) --gate_timer;
-                float target = gate_timer > 0 ? 1.0f : 0.0f;
-                gate_gain += (target - gate_gain) * (target > gate_gain ? 0.05f : 0.004f);
-            } else gate_gain = 1.0f;
-            rl *= m.rv_ret * gate_gain; rr *= m.rv_ret * gate_gain;
+                int32_t target = gate_timer > 0 ? Q24 : 0;
+                gate_gain += MULQ(target - gate_gain, target > gate_gain ? K_Q24(0.05) : K_Q24(0.004), 24);
+            } else gate_gain = Q24;
+            rl = MULQ(MULQ(rl, m.rv_ret, 24), gate_gain, 24);
+            rr = MULQ(MULQ(rr, m.rv_ret, 24), gate_gain, 24);
         }
 
         /* master bus */
-        float L = dry_l + cl + dl * 0.8f + rl;
-        float R = dry_r + cr + dr * 0.8f + rr;
-        float boost = blast ? 4.0f : 1.0f;
-        L = dirt_static(&m.d, L, boost);
-        R = dirt_static(&m.d, R, boost);
-        if (m.d.q > 0) { L = quantize(L, m.d.q); R = quantize(R, m.d.q); }
-        master_lp_l += (L - master_lp_l) * m.tone_a;
-        master_lp_r += (R - master_lp_r) * m.tone_a;
+        int32_t L = dry_l + cl + MULQ(dl, K_Q24(0.8), 24) + rl;
+        int32_t R = dry_r + cr + MULQ(dr, K_Q24(0.8), 24) + rr;
+        uint32_t boost = blast ? 4u * 65536u : 65536u;
+        L = quantize(dirt_static(&m.d, L, boost), m.d.shift);
+        R = quantize(dirt_static(&m.d, R, boost), m.d.shift);
+        master_lp_l += MULQ(L - master_lp_l, m.tone, 30);
+        master_lp_r += MULQ(R - master_lp_r, m.tone, 30);
         L = master_lp_l; R = master_lp_r;
-        float yl = L - mdc_xl + 0.9995f * mdc_yl; mdc_xl = L; mdc_yl = yl;
-        float yr = R - mdc_xr + 0.9995f * mdc_yr; mdc_xr = R; mdc_yr = yr;
-        L = soft(yl * m.out); R = soft(yr * m.out);
-        out[2 * n]     = (int32_t)(L * 8200000.0f);
-        out[2 * n + 1] = (int32_t)(R * 8200000.0f);
-
+        int32_t yl = L - mdc_xl + MULQ(mdc_yl, K_Q30(0.9995), 30); mdc_xl = L; mdc_yl = yl;
+        int32_t yr = R - mdc_xr + MULQ(mdc_yr, K_Q30(0.9995), 30); mdc_xr = R; mdc_yr = yr;
+        L = soft(MULQ(yl, m.out, 24)); R = soft(MULQ(yr, m.out, 24));
         if (stop_fading) {
-            stop_gain *= 0.9985f;
-            L *= stop_gain; R *= stop_gain;
-            if (stop_gain < 0.0005f) silence_all();
+            stop_gain = MULQ(stop_gain, VS_STOP_MUL_Q30, 30);
+            L = MULQ(L, stop_gain, 30); R = MULQ(R, stop_gain, 30);
+            if (stop_gain < (Q30 >> 11)) silence_all();     /* about -66 dB */
         }
-        float pk = vs_abs(L) > vs_abs(R) ? vs_abs(L) : vs_abs(R);
-        peak_hold = pk > peak_hold ? pk : peak_hold * 0.9999f;
+        out[2 * n]     = MULQ(L, 8200000, 24);
+        out[2 * n + 1] = MULQ(R, 8200000, 24);
+
+        int32_t pk = iabs(L) > iabs(R) ? iabs(L) : iabs(R);
+        peak_hold = pk > peak_hold ? pk : MULQ(peak_hold, K_Q30(0.9999), 30);
         if (++scope_div >= 6) {
             scope_div = 0;
-            scope[scope_w] = (int8_t)(L * 120.0f);
+            scope[scope_w] = (int8_t)clampi32(MULQ(L, 120, 24), -127, 127);
             scope_w = (uint8_t)(scope_w + 1);
         }
     }
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
-        float a = act_peak[t] * 255.0f; activity[t] = (uint8_t)(a > 255 ? 255 : a);
+        int32_t a = act_peak[t] >> 22;                      /* Q30 -> 0..256 */
+        activity[t] = (uint8_t)(a > 255 ? 255 : a);
     }
-    peak_view = (uint8_t)(peak_hold * 255.0f > 255 ? 255 : peak_hold * 255.0f);
+    int32_t pv = peak_hold >> 16;
+    peak_view = (uint8_t)(pv > 255 ? 255 : pv);
 }
 
 /* ------------------------------------------------------------------ */
 /* Text                                                                */
 /* ------------------------------------------------------------------ */
+static const uint16_t disp_tune_hz[128] = {
+    20, 21, 22, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35,
+    37, 38, 40, 41, 43, 45, 46, 48, 50, 52, 54, 56, 58, 61, 63, 65,
+    68, 71, 73, 76, 79, 82, 85, 89, 92, 96, 100, 103, 107, 112, 116, 120,
+    125, 130, 135, 140, 146, 152, 157, 164, 170, 177, 183, 191, 198, 206, 214, 222,
+    231, 240, 249, 259, 269, 279, 290, 301, 313, 325, 338, 351, 365, 379, 394, 409,
+    425, 442, 459, 477, 495, 514, 535, 555, 577, 599, 623, 647, 672, 698, 726, 754,
+    783, 814, 845, 878, 913, 948, 985, 1023, 1063, 1105, 1148, 1192, 1239, 1287, 1337, 1389,
+    1443, 1500, 1558, 1619, 1682, 1747, 1815, 1886, 1959, 2036, 2115, 2197, 2283, 2372, 2464, 2560
+};
+static const uint16_t disp_pdec_ms[128] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5,
+    5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19, 20, 21, 22,
+    23, 24, 26, 27, 28, 30, 31, 33, 34, 36, 38, 40, 42, 44, 46, 48,
+    51, 53, 56, 59, 62, 65, 68, 72, 75, 79, 83, 87, 92, 96, 101, 106,
+    112, 117, 123, 129, 136, 143, 150, 158, 165, 174, 183, 192, 201, 211, 222, 233,
+    245, 257, 270, 284, 298, 313, 329, 346, 363, 381, 401, 421, 442, 464, 487, 512
+};
+static const uint16_t disp_decay_ms[128] = {
+    2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+    5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 13,
+    14, 15, 15, 16, 17, 18, 20, 21, 22, 23, 25, 26, 28, 30, 32, 34,
+    36, 38, 40, 43, 45, 48, 51, 54, 58, 61, 65, 69, 73, 78, 83, 88,
+    93, 99, 105, 112, 119, 126, 134, 142, 151, 160, 170, 181, 192, 204, 216, 230,
+    244, 259, 275, 292, 310, 329, 349, 371, 394, 418, 444, 472, 501, 532, 565, 600,
+    637, 676, 718, 763, 810, 860, 913, 970, 1030, 1093, 1161, 1233, 1309, 1390, 1476, 1567,
+    1664, 1767, 1877, 1993, 2116, 2247, 2386, 2534, 2691, 2857, 3034, 3222, 3421, 3633, 3857, 4096
+};
+static const uint16_t disp_chrate_c[128] = {
+    5, 5, 5, 6, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 9,
+    9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15,
+    16, 16, 17, 18, 18, 19, 20, 20, 21, 22, 23, 24, 24, 25, 26, 27,
+    28, 29, 30, 31, 33, 34, 35, 36, 38, 39, 40, 42, 43, 45, 47, 48,
+    50, 52, 54, 56, 58, 60, 62, 65, 67, 69, 72, 75, 77, 80, 83, 86,
+    89, 92, 96, 99, 103, 107, 111, 115, 119, 123, 128, 133, 137, 143, 148, 153,
+    159, 165, 171, 177, 183, 190, 197, 204, 212, 220, 228, 236, 245, 254, 263, 273,
+    283, 293, 304, 315, 326, 338, 351, 364, 377, 391, 405, 420, 435, 451, 468, 485
+};
+
 static void put_int(char *o, int v)
 {
     char tmp[8]; int n = 0, neg = v < 0; unsigned u = (unsigned)(neg ? -v : v);
@@ -1010,7 +940,6 @@ const char *vs_mparam_name(unsigned p) { return p < VS_NMPARAM ? mparam_names[p]
 const char *vs_track_name(unsigned t) { return t < VS_TRACKS ? track_names[t] : ""; }
 const char *vs_dist_name(unsigned type) { return type < VS_NDIST ? dist_text[type] : ""; }
 unsigned vs_dist_type(int t) { return t < 0 ? (unsigned)m.d.type : (unsigned)coef[t < VS_TRACKS ? t : 0].d.type; }
-
 
 void vs_param_format(unsigned t, unsigned p, char out[8])
 {
