@@ -57,12 +57,21 @@ static void storage_load(void)
     if (ok0 || ok1) vs_engine_apply_all();
 }
 
+static int storage_write(uint32_t at);
 static int storage_save(void)
 {
     if (fm1_flash_size() < VS_FLASH_BASE + 2u * VS_SLOT_BYTES) return -1;
     save_buffer = *vs_state();                 /* stable copy: the audio side may change "current" */
     unsigned slot = (save_sequence + 1u) & 1u; /* alternate: the other slot survives a power cut */
     uint32_t at = VS_FLASH_BASE + slot * VS_SLOT_BYTES;
+    vs_flash_busy(1);                          /* audio side: no Flash-resident setup now */
+    int r = storage_write(at);
+    vs_flash_busy(0);
+    return r;
+}
+
+static int storage_write(uint32_t at)
+{
     for (unsigned k = 0; k < VS_SLOT_SECTORS; ++k)
         if (fm1_flash_erase(at + k * FM1_FLASH_SECTOR_BYTES) != FM1_FLASH_OK) return -1;
     struct vs_header h = { 0xffffffffu, VS_VERSION, save_sequence + 1u, sizeof save_buffer,
@@ -180,6 +189,7 @@ void groove_screen_init(void)
     for (unsigned key = 0; key < 41; ++key) fm1_led_set(key, 0);
     memset(led_shown, 0, sizeof led_shown);
     fm1_screen_init();
+    fm1_screen_fill(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT, 0x3800);   /* sign of life: dark red */
     vs_engine_init();
     storage_load();
     static const struct vs_ui_hooks hooks = { storage_save };

@@ -9,8 +9,10 @@
 /* ------------------------------------------------------------------ */
 /* Math without libm                                                   */
 /* ------------------------------------------------------------------ */
-static float vs_exp2(float x)            /* control context, |x| < 60 */
+static float vs_exp2(float x)            /* audio context (coefficients) */
 {
+    if (!(x > -60.0f)) x = -60.0f;        /* also catches NaN */
+    if (x > 60.0f) x = 60.0f;
     int i = (int)x; if ((float)i > x) --i;
     float f = x - (float)i;
     /* 2^f on [0,1): 5th-order minimax, error < 2e-7 */
@@ -119,7 +121,51 @@ struct vs_dirt {
     int type, hold;
 };
 
-/* Derived per-track coefficients (written in control context). */
+/* Display values as integers (generated from the float mappings), so that
+ * formatting in the panel task never uses the FPU: the audio interrupt
+ * owns all floating point. */
+static const uint16_t disp_tune_hz[128] = {
+    20, 21, 22, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35,
+    37, 38, 40, 41, 43, 45, 46, 48, 50, 52, 54, 56, 58, 61, 63, 65,
+    68, 71, 73, 76, 79, 82, 85, 89, 92, 96, 100, 103, 107, 112, 116, 120,
+    125, 130, 135, 140, 146, 152, 157, 164, 170, 177, 183, 191, 198, 206, 214, 222,
+    231, 240, 249, 259, 269, 279, 290, 301, 313, 325, 338, 351, 365, 379, 394, 409,
+    425, 442, 459, 477, 495, 514, 535, 555, 577, 599, 623, 647, 672, 698, 726, 754,
+    783, 814, 845, 878, 913, 948, 985, 1023, 1063, 1105, 1148, 1192, 1239, 1287, 1337, 1389,
+    1443, 1500, 1558, 1619, 1682, 1747, 1815, 1886, 1959, 2036, 2115, 2197, 2283, 2372, 2464, 2560
+};
+static const uint16_t disp_pdec_ms[128] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5,
+    5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 18, 19, 20, 21, 22,
+    23, 24, 26, 27, 28, 30, 31, 33, 34, 36, 38, 40, 42, 44, 46, 48,
+    51, 53, 56, 59, 62, 65, 68, 72, 75, 79, 83, 87, 92, 96, 101, 106,
+    112, 117, 123, 129, 136, 143, 150, 158, 165, 174, 183, 192, 201, 211, 222, 233,
+    245, 257, 270, 284, 298, 313, 329, 346, 363, 381, 401, 421, 442, 464, 487, 512
+};
+static const uint16_t disp_decay_ms[128] = {
+    2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+    5, 6, 6, 6, 7, 7, 7, 8, 8, 9, 10, 10, 11, 11, 12, 13,
+    14, 15, 15, 16, 17, 18, 20, 21, 22, 23, 25, 26, 28, 30, 32, 34,
+    36, 38, 40, 43, 45, 48, 51, 54, 58, 61, 65, 69, 73, 78, 83, 88,
+    93, 99, 105, 112, 119, 126, 134, 142, 151, 160, 170, 181, 192, 204, 216, 230,
+    244, 259, 275, 292, 310, 329, 349, 371, 394, 418, 444, 472, 501, 532, 565, 600,
+    637, 676, 718, 763, 810, 860, 913, 970, 1030, 1093, 1161, 1233, 1309, 1390, 1476, 1567,
+    1664, 1767, 1877, 1993, 2116, 2247, 2386, 2534, 2691, 2857, 3034, 3222, 3421, 3633, 3857, 4096
+};
+static const uint16_t disp_chrate_c[128] = {
+    5, 5, 5, 6, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 9,
+    9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15,
+    16, 16, 17, 18, 18, 19, 20, 20, 21, 22, 23, 24, 24, 25, 26, 27,
+    28, 29, 30, 31, 33, 34, 35, 36, 38, 39, 40, 42, 43, 45, 47, 48,
+    50, 52, 54, 56, 58, 60, 62, 65, 67, 69, 72, 75, 77, 80, 83, 86,
+    89, 92, 96, 99, 103, 107, 111, 115, 119, 123, 128, 133, 137, 143, 148, 153,
+    159, 165, 171, 177, 183, 190, 197, 204, 212, 220, 228, 236, 245, 254, 263, 273,
+    283, 293, 304, 315, 326, 338, 351, 364, 377, 391, 405, 420, 435, 451, 468, 485
+};
+
+/* Derived per-track coefficients (computed in the audio interrupt). */
 struct vs_coef {
     float freq_inc;          /* base carrier phase increment */
     float pamt, pmul;        /* pitch env depth (linear) and decay */
@@ -175,6 +221,11 @@ static struct vs_ring ring_ui, ring_midi;
 static volatile int run_request = -1;
 static volatile unsigned perf_mask;
 static volatile uint8_t pattern_pending = 0xff;
+/* The panel task only writes integer parameters and raises these flags; the
+ * audio interrupt recomputes coefficients (float) at the next block. */
+static volatile uint8_t track_dirty[VS_TRACKS], master_dirty, sin_ready, flash_busy;
+static volatile int8_t curve_target = -2;          /* -2 none, -1 master, 0..7 track */
+static int8_t curve_buf[64]; static volatile uint8_t curve_type, curve_count;
 
 /* Sequencer state (audio context) */
 static int running;
@@ -484,18 +535,23 @@ void vs_engine_load_defaults(void)
 
 void vs_engine_apply_all(void)
 {
-    for (unsigned t = 0; t < VS_TRACKS; ++t) recompute_track(t);
-    recompute_master();
+    for (unsigned t = 0; t < VS_TRACKS; ++t) track_dirty[t] = 1;
+    master_dirty = 1;
 }
 
 void vs_engine_init(void)
 {
-    for (unsigned i = 0; i <= SIN_SIZE; ++i)
-        sin_lut[i] = vs_sin_init(2.0f * VS_PI * (float)i / (float)SIN_SIZE);
     for (unsigned t = 0; t < VS_TRACKS; ++t) { voice[t].fade = 1.0f; voice[t].amp = 0; }
     vs_engine_load_defaults();
-    vs_engine_apply_all();
-    dly_cur = m.dl_target;
+    vs_engine_apply_all();      /* coefficients and the sine table are built by the audio side */
+}
+
+void vs_flash_busy(int busy) { flash_busy = (uint8_t)(busy != 0); }
+void vs_curve_request(int target) { curve_target = (int8_t)(target < 0 ? -1 : (target < VS_TRACKS ? target : 0)); }
+unsigned vs_curve_read(int8_t out[64])
+{
+    for (unsigned i = 0; i < 64; ++i) out[i] = curve_buf[i];
+    return curve_type;
 }
 
 struct vs_state *vs_state(void) { return &st; }
@@ -509,7 +565,7 @@ void vs_param_set(unsigned t, unsigned p, int v)
 {
     if (t >= VS_TRACKS || p >= VS_NPARAM) return;
     st.param[t][p] = (uint8_t)clampi(v, 0, 127);
-    recompute_track(t);
+    track_dirty[t] = 1;
 }
 
 void vs_mparam_set(unsigned p, int v)
@@ -519,7 +575,7 @@ void vs_mparam_set(unsigned p, int v)
     else if (p == VS_M_LENGTH || p == VS_M_PATTERN) return;   /* UI pseudo-params */
     else v = clampi(v, 0, 127);
     st.mparam[p] = (uint8_t)v;
-    recompute_master();
+    master_dirty = 1;
 }
 
 static void ring_push(struct vs_ring *r, unsigned t, unsigned v)
@@ -672,6 +728,30 @@ VS_INLINE void drain_ring(struct vs_ring *r)
 
 VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
+    /* Float setup lives here, in the one context that uses the FPU. Skipped
+     * while Flash is programmed: these helpers are not RAM-resident. */
+    if (!flash_busy) {
+        if (!sin_ready) {
+            for (unsigned i = 0; i <= SIN_SIZE; ++i)
+                sin_lut[i] = vs_sin_init(2.0f * VS_PI * (float)i / (float)SIN_SIZE);
+            sin_ready = 1;
+        }
+        for (unsigned t = 0; t < VS_TRACKS; ++t)
+            if (track_dirty[t]) { track_dirty[t] = 0; recompute_track(t); }
+        if (master_dirty) { master_dirty = 0; recompute_master(); }
+        if (curve_target != -2 && (++curve_count & 7u) == 0) {
+            int ct = curve_target;
+            const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
+            for (unsigned i = 0; i < 64; ++i) {
+                float x = -1.0f + 2.0f * (float)i / 63.0f;
+                float y = quantize(dirt_static(d, x, 1.0f), d->q);
+                y = clampf(y, -1.2f, 1.2f);
+                curve_buf[i] = (int8_t)(y * 100.0f);
+            }
+            curve_type = (uint8_t)d->type;
+        }
+    }
+    if (!sin_ready) { for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0; return; }
     /* transport */
     int rq = run_request;
     if (rq >= 0) {
@@ -902,15 +982,12 @@ static void put_suffix(char *o, int v, const char *suf)
     for (int k = 0; suf[k] && i < 7; ++k) o[i++] = suf[k];
     o[i] = 0;
 }
-static void put_time(char *o, float seconds)
+static void put_ms(char *o, int ms)
 {
-    float ms = seconds * 1000.0f;
-    if (ms < 1000.0f) put_suffix(o, (int)(ms + 0.5f), "MS");
-    else {
-        int ds = (int)(seconds * 10.0f + 0.5f);
-        put_int(o, ds / 10); int i = 0; while (o[i]) ++i;
-        o[i++] = '.'; o[i++] = (char)('0' + ds % 10); o[i++] = 'S'; o[i] = 0;
-    }
+    if (ms < 1000) { put_suffix(o, ms, "MS"); return; }
+    int ds = (ms + 50) / 100;
+    put_int(o, ds / 10); int i = 0; while (o[i]) ++i;
+    o[i++] = '.'; o[i++] = (char)('0' + ds % 10); o[i++] = 'S'; o[i] = 0;
 }
 
 const char *vs_param_name(unsigned p) { return p < VS_NPARAM ? param_names[p] : ""; }
@@ -919,36 +996,30 @@ const char *vs_track_name(unsigned t) { return t < VS_TRACKS ? track_names[t] : 
 const char *vs_dist_name(unsigned type) { return type < VS_NDIST ? dist_text[type] : ""; }
 unsigned vs_dist_type(int t) { return t < 0 ? (unsigned)m.d.type : (unsigned)coef[t < VS_TRACKS ? t : 0].d.type; }
 
-float vs_dirt_curve(int t, float x)
-{
-    const struct vs_dirt *d = t < 0 ? &m.d : &coef[t < VS_TRACKS ? t : 0].d;
-    float y = dirt_static(d, x, 1.0f);
-    return quantize(y, d->q);
-}
 
 void vs_param_format(unsigned t, unsigned p, char out[8])
 {
     int v = st.param[t][p];
     switch (p) {
-    case VS_TUNE: put_suffix(out, (int)(20.0f * vs_exp2(norm(v) * 7.0f) + 0.5f), "HZ"); break;
-    case VS_PDEC: put_time(out, param_seconds(v, 1.0f, 9.0f)); break;
-    case VS_HOLD: if (!v) put_str(out, "OFF"); else put_time(out, 0.005f + norm(v) * norm(v) * 2.0f); break;
-    case VS_FMDEC: case VS_NZDEC: case VS_DECAY: put_time(out, param_seconds(v, 2.0f, 11.0f)); break;
+    case VS_TUNE: put_suffix(out, disp_tune_hz[v], "HZ"); break;
+    case VS_PDEC: put_ms(out, disp_pdec_ms[v]); break;
+    case VS_HOLD: if (!v) put_str(out, "OFF"); else put_ms(out, 5 + v * v * 2000 / 16129); break;
+    case VS_FMDEC: case VS_NZDEC: case VS_DECAY: put_ms(out, disp_decay_ms[v]); break;
     case VS_RATIO: put_str(out, ratio_text[v >> 3]); break;
     case VS_DTYPE: put_str(out, dist_text[(v * VS_NDIST) >> 7]); break;
     case VS_NZTYPE: put_str(out, noise_text[(v * VS_NNOISE) >> 7]); break;
     case VS_BIAS: if (v == 64) put_str(out, "0"); else put_int(out, v - 64); break;
-    case VS_BITS: if (!v) put_str(out, "OFF"); else put_suffix(out, 16 - (int)(norm(v) * 14.0f + 0.5f), " BIT"); break;
-    case VS_RATE: if (!v) put_str(out, "OFF"); else { out[0] = '/'; put_int(out + 1, 1 + (int)(norm(v) * norm(v) * 31.0f)); } break;
-    case VS_MIX: put_suffix(out, (int)(norm(v) * 100.0f + 0.5f), "%"); break;
-    case VS_GATE: if (!v) put_str(out, "OFF"); else put_time(out, 0.01f + norm(v) * norm(v) * 0.6f); break;
+    case VS_BITS: if (!v) put_str(out, "OFF"); else put_suffix(out, 16 - (v * 14 + 63) / 127, " BIT"); break;
+    case VS_RATE: if (!v) put_str(out, "OFF"); else { out[0] = '/'; put_int(out + 1, 1 + v * v * 31 / 16129); } break;
+    case VS_MIX: put_suffix(out, (v * 100 + 63) / 127, "%"); break;
+    case VS_GATE: if (!v) put_str(out, "OFF"); else put_ms(out, 10 + v * v * 600 / 16129); break;
     case VS_NZTONE: if (v < 64) put_suffix(out, 64 - v, " DK"); else put_suffix(out, v - 63, " BR"); break;
     case VS_PAN:
         if (v == 64) put_str(out, "C");
         else if (v < 64) put_suffix(out, 64 - v, "L"); else put_suffix(out, v - 64, "R");
         break;
     case VS_CHOKE: { int g = (v * 4) >> 7; if (!g) put_str(out, "NONE"); else { out[0] = 'G'; out[1] = (char)('0' + g); out[2] = 0; } break; }
-    case VS_PAMT: { int c = (int)(norm(v) * 60.0f + 0.5f); put_int(out, c / 10); int i = 0; while (out[i]) ++i;
+    case VS_PAMT: { int c = (v * 60 + 63) / 127; put_int(out, c / 10); int i = 0; while (out[i]) ++i;
                     out[i++] = '.'; out[i++] = (char)('0' + c % 10); out[i++] = 'O'; out[i++] = 'C'; out[i] = 0; break; }
     default: put_int(out, v); break;
     }
@@ -961,12 +1032,12 @@ void vs_mparam_format(unsigned p, char out[8])
     case VS_M_DLTIME: put_str(out, div_text[(v * 12) >> 7]); break;
     case VS_M_DTYPE: put_str(out, dist_text[(v * VS_NDIST) >> 7]); break;
     case VS_M_BIAS: if (v == 64) put_str(out, "0"); else put_int(out, v - 64); break;
-    case VS_M_BITS: if (!v) put_str(out, "OFF"); else put_suffix(out, 16 - (int)(norm(v) * 14.0f + 0.5f), " BIT"); break;
-    case VS_M_MIX: put_suffix(out, (int)(norm(v) * 100.0f + 0.5f), "%"); break;
+    case VS_M_BITS: if (!v) put_str(out, "OFF"); else put_suffix(out, 16 - (v * 14 + 63) / 127, " BIT"); break;
+    case VS_M_MIX: put_suffix(out, (v * 100 + 63) / 127, "%"); break;
     case VS_M_TEMPO: put_int(out, v); break;
-    case VS_M_SWING: put_suffix(out, 50 + (int)(norm(v) * 33.0f * 0.75f + 0.5f), "%"); break;
-    case VS_M_RVGATE: if (!v) put_str(out, "OFF"); else put_time(out, 0.02f + norm(v) * 0.4f); break;
-    case VS_M_CHRATE: { int c = (int)(0.05f * vs_exp2(norm(v) * 6.6f) * 100.0f + 0.5f);
+    case VS_M_SWING: put_suffix(out, 50 + (v * 2475 + 6350) / 12700, "%"); break;
+    case VS_M_RVGATE: if (!v) put_str(out, "OFF"); else put_ms(out, 20 + v * 400 / 127); break;
+    case VS_M_CHRATE: { int c = disp_chrate_c[v];
                         put_int(out, c / 100); int i = 0; while (out[i]) ++i; out[i++] = '.';
                         out[i++] = (char)('0' + (c / 10) % 10); out[i++] = (char)('0' + c % 10); out[i] = 0; break; }
     default: put_int(out, v); break;

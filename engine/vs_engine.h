@@ -111,9 +111,13 @@ void vs_mparam_format(unsigned p, char out[8]);
 const char *vs_track_name(unsigned track);
 const char *vs_dist_name(unsigned type);
 unsigned vs_dist_type(int track);                  /* -1 = master */
-/* Static transfer curve of a track's dirt stage (-1 = master), for display:
- * input -1..1 at unity level, output roughly -1..1. Control context. */
-float vs_dirt_curve(int track, float x);
+/* Transfer curve of a dirt stage for display (-1 = master). The audio side
+ * computes it, so the panel task needs no floating point. read returns the
+ * type; out[] holds 64 points, -120..120 (100 = full scale). */
+void vs_curve_request(int track);
+unsigned vs_curve_read(int8_t out[64]);
+/* Raised around Flash erase/write: the audio side then skips non-RAM setup. */
+void vs_flash_busy(int busy);
 
 /* --- Persistence helpers --- */
 uint32_t vs_crc32(const void *data, size_t bytes);

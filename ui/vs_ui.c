@@ -304,16 +304,22 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
 static int bleached;   /* tempo 66: the room changes */
 static void curtain(int x0, int w, int y0, int y1, int sway, int seed)
 {
+    /* Fold shading = A(x + ripple(y)) + B(x): both terms are tabulated once
+     * per call, so each pixel is two lookups instead of two sines. */
+    static int16_t fa[VS_W + 8], fb[VS_W];
+    if (w <= 0) return;
+    for (int i = 0; i < w + 8; ++i) fa[i] = (int16_t)vs_gfx_isin((x0 + i - 4 + seed) * 21);
+    for (int i = 0; i < w; ++i) fb[i] = (int16_t)(vs_gfx_isin((x0 + i + seed) * 9 + 40) / 2);
     for (int y = y0; y < y1; ++y) {
-        int ripple = vs_gfx_isin(y * 2 + sway) / 32;
-        for (int x = x0; x < x0 + w; ++x) {
-            int f = vs_gfx_isin((x + ripple + seed) * 21) + vs_gfx_isin((x + seed) * 9 + 40) / 2; /* -190..190 */
-            int shade = 5 + f / 40;                       /* ~0..10 */
-            if (y > y1 - 20) shade -= (y - (y1 - 20)) / 5;
+        int ripple = vs_gfx_isin(y * 2 + sway) / 32;          /* -3..3 */
+        int hem = y > y1 - 20 ? (y - (y1 - 20)) / 5 : 0;
+        uint8_t *row = &vs_fb[y * VS_W + x0];
+        for (int i = 0; i < w; ++i) {
+            int shade = 5 + (fa[i + 4 + ripple] + fb[i]) / 40 - hem;
             if (shade < 1) shade = 1;
             if (shade > 10) shade = 10;
-            vs_fb[y * VS_W + x] = bleached ? (uint8_t)(shade < 4 ? C_BLACK : shade < 6 ? C_S1 : shade < 8 ? C_B1 : C_B2)
-                                           : (uint8_t)(C_V1 + shade - 1);
+            row[i] = bleached ? (uint8_t)(shade < 4 ? C_BLACK : shade < 6 ? C_S1 : shade < 8 ? C_B1 : C_B2)
+                              : (uint8_t)(C_V1 + shade - 1);
         }
     }
 }
@@ -518,20 +524,21 @@ static void curve_box(int track, int y0, int h)
     int pw = h - 8, px0 = x0 + 6, py0 = y0 + 4, mid = py0 + pw / 2;
     vs_gfx_hline(px0, mid, pw, C_V2); vs_gfx_vline(px0 + pw / 2, py0, pw, C_V2);
     vs_gfx_line(px0, py0 + pw - 1, px0 + pw - 1, py0, C_V3);               /* unity */
+    /* 64 points computed by the audio side (integers here: no FPU in this task) */
+    vs_curve_request(track);
+    int8_t pts[64];
+    vs_curve_read(pts);
     int lx = -1, ly = 0;
-    for (int i = 0; i < pw; ++i) {
-        float x = -1.0f + 2.0f * (float)i / (float)(pw - 1);
-        float y = vs_dirt_curve(track, x);
-        if (y > 1.2f) y = 1.2f;
-        if (y < -1.2f) y = -1.2f;
-        int sy = mid - (int)(y * (float)(pw / 2 - 1));
-        if (lx >= 0) { vs_gfx_line(lx, ly + 1, px0 + i, sy + 1, C_V6); vs_gfx_line(lx, ly, px0 + i, sy, C_B4); }
-        lx = px0 + i; ly = sy;
+    for (int i = 0; i < 64; ++i) {
+        int x = px0 + i * (pw - 1) / 63;
+        int sy = mid - pts[i] * (pw / 2 - 1) / 100;
+        if (lx >= 0) { vs_gfx_line(lx, ly + 1, x, sy + 1, C_V6); vs_gfx_line(lx, ly, x, sy, C_B4); }
+        lx = x; ly = sy;
     }
     static const char *const shape_text[VS_NDIST] = {
         "KNEE", "DEAD ZONE", "FOLDS", "HALF>FULL", "SPUTTER", "ROOT"
     };
-    unsigned type = vs_dist_type(track);
+    unsigned type = vs_curve_read(pts);
     /* every type listed, the active one lit: turn TYPE to walk the list */
     int tx = px0 + pw + 8;
     for (unsigned i = 0; i < VS_NDIST; ++i) {
