@@ -25,6 +25,7 @@ void fm1_controls_init(void) {}
 void fm1_controls_read(struct fm1_controls *c) { memset(c, 0, sizeof *c); }
 void fm1_led_set(unsigned k, int on) { (void)k; (void)on; }
 void fm1_screen_init(void) {}
+int fm1_screen_pending(void);
 void fm1_screen_fill(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t c) { (void)x; (void)y; (void)w; (void)h; (void)c; }
 int fm1_screen_pending(void) { return 0; }
 int fm1_screen_submit(unsigned x, unsigned y, unsigned w, unsigned h, uint16_t *p, size_t c) { (void)x;(void)y;(void)w;(void)h;(void)p;(void)c; return 0; }

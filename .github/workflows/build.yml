@@ -70,15 +70,20 @@ jobs:
 
       - name: Assemble fm1_open + Velvet Static
         shell: bash
-        run: tools/assemble_firmware.sh build/fm1-velvet-static
+        run: |
+          tools/assemble_firmware.sh build/fm1-velvet-static normal
+          tools/assemble_firmware.sh build/fm1-velvet-static-noaudio noaudio
 
       - name: Build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Set-Location build/fm1-velvet-static
-          ./sdk/Build.ps1 -FirmwareOnly
-          if ($LASTEXITCODE) { throw "Build.ps1 failed ($LASTEXITCODE)" }
+          foreach ($dir in 'build/fm1-velvet-static','build/fm1-velvet-static-noaudio') {
+            Push-Location $dir
+            ./sdk/Build.ps1 -FirmwareOnly
+            if ($LASTEXITCODE) { throw "Build.ps1 failed in $dir ($LASTEXITCODE)" }
+            Pop-Location
+          }
 
       - name: Link map (also on failure, for RAM sizing)
         if: always()
@@ -105,6 +110,7 @@ jobs:
           $b = 'build/fm1-velvet-static/build/dx7'
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item "$b/generated/FM1_OFFICIAL_OPEN.fwsc" out/velvet-static.fwsc
+          Copy-Item "build/fm1-velvet-static-noaudio/build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc" out/velvet-static-noaudio.fwsc
           foreach ($f in 'firmware-report.json','build-identity.json','sdk.map') {
             if (Test-Path "$b/$f") { Copy-Item "$b/$f" out/ }
           }
@@ -146,10 +152,11 @@ jobs:
           emu="https://joakimeriksson.github.io/fm1-emu/?package=${raw}&name=Velvet%20Static&mhz=100"
           sha=$(sha256sum out/velvet-static.fwsc | cut -d' ' -f1)
           mkdir pub && cd pub && git init -q -b firmware
-          cp ../out/velvet-static.fwsc .
+          cp ../out/velvet-static.fwsc ../out/velvet-static-noaudio.fwsc .
           [ -f ../out/firmware-report.json ] && cp ../out/firmware-report.json .
           printf '# Velvet Static firmware\n\nBuild %s from main. SHA-256 `%s`\n\n[Run it in the FM-1 emulator](%s)\n\nOr download `velvet-static.fwsc` and use the emulator'"'"'s "Open .fwsc..." button.\n' \
             "${GITHUB_SHA:0:12}" "$sha" "$emu" > README.md
+          printf '\nDiagnostic (silent audio, no floating point): [run it](%s)\n' "${emu//velvet-static.fwsc/velvet-static-noaudio.fwsc}" >> README.md
           git add -A
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Firmware build ${GITHUB_SHA:0:12}"

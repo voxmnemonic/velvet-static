@@ -129,6 +129,7 @@ static void lcd_pump(uint32_t now)
         if (now - frame_at < 40u) return;      /* ~25 fps ceiling */
         frame_at = now;
         vs_ui_draw(now);
+        if (!first_frame_sent) { progress(5, 0xFFFF); first_frame_sent = 1; }   /* white */
         band_next = 0;
     }
     /* Submit as many bands as the DMA accepts this call. */
@@ -184,6 +185,18 @@ static void sdk_keep(void)
     for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; ++i) vs_sdk_keep = keep[i];
 }
 
+/* ---------------- Boot progress stripes ----------------
+ * Diagnostics until the first frame is on screen: one 8-pixel stripe per
+ * startup step, top to bottom. The first full frame paints over them.
+ *   dark red: init entered   orange: engine   yellow: storage   green: UI
+ *   blue: main loop reached  white: first frame drawn (about to stream) */
+static uint8_t first_frame_sent;
+static void progress(unsigned step, uint16_t rgb565)
+{
+    if (first_frame_sent || fm1_screen_pending() > 0) return;
+    fm1_screen_fill(0, step * 8u, FM1_SCREEN_WIDTH, 8, rgb565);
+}
+
 /* ---------------- SDK entry points ---------------- */
 void groove_screen_init(void)
 {
@@ -194,9 +207,12 @@ void groove_screen_init(void)
     fm1_screen_init();
     fm1_screen_fill(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT, 0x3800);   /* sign of life: dark red */
     vs_engine_init();
+    progress(1, 0xFC00);                       /* orange */
     storage_load();
+    progress(2, 0xFFE0);                       /* yellow */
     static const struct vs_ui_hooks hooks = { storage_save };
     vs_ui_init(&hooks);
+    progress(3, 0x07E0);                       /* green */
     struct fm1_audio_stats a;
     fm1_audio_stats_read(&a);
     overruns_seen = a.overruns;
@@ -206,6 +222,8 @@ void groove_screen_init(void)
 
 void groove_screen_control(void)
 {
+    static uint8_t entered;
+    if (!entered) { entered = 1; progress(4, 0x001F); }   /* blue */
     struct fm1_controls c;
     fm1_controls_read(&c);
     struct vs_input in;

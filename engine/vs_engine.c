@@ -2,6 +2,9 @@
  * Velvet Static: FM industrial drum engine.
  * Copyright (c) 2026 Velvet Static contributors. */
 #include "vs_engine.h"
+#if __has_include("vs_config.h")
+#include "vs_config.h"   /* build variants (written by assemble_firmware.sh) */
+#endif
 
 #define VS_INLINE static inline __attribute__((always_inline))
 /* Setup math runs from Flash (never inlined into the RAM-resident render). */
@@ -755,6 +758,11 @@ static VS_SETUP void audio_setup(void)
 
 VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
+#if defined(VS_NO_AUDIO) && VS_NO_AUDIO
+    /* Diagnostic build: silence, no floating point in the interrupt at all. */
+    for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0;
+    return;
+#endif
     /* Float setup lives here, in the one context that uses the FPU. Skipped
      * while Flash is programmed: these helpers are not RAM-resident. */
     if (!flash_busy) audio_setup();

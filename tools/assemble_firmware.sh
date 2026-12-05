@@ -10,6 +10,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-"$HERE/build/fm1-velvet-static"}
+VARIANT=${2:-normal}        # "noaudio": diagnostic build, silent audio without floating point
 FM1_OPEN_URL=https://github.com/m-vave/fm1_open.git
 FM1_OPEN_COMMIT=4c7496d   # "Fix Quick Edit display and support JieLi 2.5.3" (V14)
 # python3 on Linux/macOS; plain "python" on Windows runners
@@ -25,6 +26,11 @@ mkdir -p "$OUT/app/velvet"
 cp "$HERE"/engine/vs_engine.c "$HERE"/engine/vs_engine.h "$OUT/app/velvet/"
 cp "$HERE"/ui/vs_gfx.c "$HERE"/ui/vs_gfx.h "$HERE"/ui/vs_ui.c "$HERE"/ui/vs_ui.h "$OUT/app/velvet/"
 sed -i 's|#include "../engine/vs_engine.h"|#include "vs_engine.h"|' "$OUT/app/velvet/vs_ui.c"
+if [ "$VARIANT" = noaudio ]; then
+  echo '#define VS_NO_AUDIO 1' > "$OUT/app/velvet/vs_config.h"
+else
+  echo '/* default build */' > "$OUT/app/velvet/vs_config.h"
+fi
 
 # 2. Device glue replaces the stock screen (keeps its -fno-lto entry-unit flags)
 cp "$HERE/firmware/screen.c" "$OUT/app/screen.c"
