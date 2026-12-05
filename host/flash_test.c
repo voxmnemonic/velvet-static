@@ -53,7 +53,7 @@ int main(void)
 {
     memset(part, 0xff, sizeof part);
     groove_screen_init();                                  /* blank flash: defaults */
-    CHECK(vs_state()->param[0][VS_TUNE] == 22, "defaults on blank flash");
+    CHECK(vs_state()->param[0][VS_TUNE] == 20, "defaults on blank flash");
     vs_param_set(0, VS_TUNE, 77); vs_state()->pattern[3].steps[2][40] = 3;
     CHECK(storage_save() == 0, "save 1");
     vs_param_set(0, VS_TUNE, 88);

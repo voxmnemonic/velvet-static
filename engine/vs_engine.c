@@ -14,6 +14,9 @@
 #include "vs_tables.h"
 
 #define VS_INLINE static inline __attribute__((always_inline))
+/* One shared copy in RAM instead of an inlined copy at every call site:
+ * keeps the image inside the FM-1's flash layout. */
+#define VS_SHARED static VS_AUDIO_CODE __attribute__((noinline))
 
 #define Q24 (1 << 24)
 #define Q30 (1 << 30)
@@ -32,7 +35,7 @@ VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 }
 VS_INLINE int32_t iabs(int32_t x) { return x < 0 ? -x : x; }
 VS_INLINE int32_t clampi32(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : (x > hi ? hi : x); }
-VS_INLINE int32_t soft(int32_t x)                     /* tanh-like, Q24 in/out */
+VS_SHARED int32_t soft(int32_t x)                     /* tanh-like, Q24 in/out */
 {
     int32_t a = iabs(x);
     int32_t y;
@@ -209,7 +212,7 @@ VS_INLINE int32_t deadzone(int32_t x, int32_t t, int32_t inv)
  *   FOLD number of folds         RECT half-wave -> full-wave
  *   FUZZ sputter gate            RASP square root -> fourth root
  * if-chain rather than switch: no jump table in Flash-resident rodata. */
-VS_INLINE int32_t shaper(int32_t x, const struct vs_dirt *d)
+VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
 {
     int type = d->type; int32_t s = d->shape;
     if (type == VS_D_SOFT) {
@@ -580,7 +583,7 @@ VS_INLINE int32_t white(void)                       /* Q24, -1..1 */
 
 #define FADE_Q30 K_Q30(0.995)
 
-VS_INLINE void voice_trigger(unsigned t, unsigned vel, int accent_step)
+VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step)
 {
     struct vs_voice *v = &voice[t];
     const struct vs_coef *c = &coef[t];
