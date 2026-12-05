@@ -109,6 +109,18 @@ void groove_screen_mmc(unsigned command)
 }
 void groove_screen_tap(uint32_t now) { (void)now; }
 
+/* ---------------- Boot progress stripes ----------------
+ * Diagnostics until the first frame is on screen: one 8-pixel stripe per
+ * startup step, top to bottom. The first full frame paints over them.
+ *   dark red: init entered   orange: engine   yellow: storage   green: UI
+ *   blue: main loop reached  white: first frame drawn (about to stream) */
+static uint8_t first_frame_sent;
+static void progress(unsigned step, uint16_t rgb565)
+{
+    if (first_frame_sent || fm1_screen_pending() > 0) return;
+    fm1_screen_fill(0, step * 8u, FM1_SCREEN_WIDTH, 8, rgb565);
+}
+
 /* ---------------- LCD streaming ---------------- */
 #define BAND_ROWS 16u
 _Static_assert(FM1_SCREEN_WIDTH * BAND_ROWS <= FM1_SCREEN_DMA_PIXELS, "band too large");
@@ -183,18 +195,6 @@ static void sdk_keep(void)
         (void *)fm1_ble_forget_bonds, (void *)fm1_bluetooth_configure, (void *)fm1_bluetooth_get_status,
     };
     for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; ++i) vs_sdk_keep = keep[i];
-}
-
-/* ---------------- Boot progress stripes ----------------
- * Diagnostics until the first frame is on screen: one 8-pixel stripe per
- * startup step, top to bottom. The first full frame paints over them.
- *   dark red: init entered   orange: engine   yellow: storage   green: UI
- *   blue: main loop reached  white: first frame drawn (about to stream) */
-static uint8_t first_frame_sent;
-static void progress(unsigned step, uint16_t rgb565)
-{
-    if (first_frame_sent || fm1_screen_pending() > 0) return;
-    fm1_screen_fill(0, step * 8u, FM1_SCREEN_WIDTH, 8, rgb565);
 }
 
 /* ---------------- SDK entry points ---------------- */
