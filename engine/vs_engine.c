@@ -190,7 +190,22 @@ static volatile uint8_t skip_valid[VS_TRACKS];
 #define CHO_SIZE 2048u
 #define DLY_SIZE 32768u
 static float cho_buf[CHO_SIZE]; static unsigned cho_w; static uint32_t cho_lfo;
-static int16_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
+/* Delay lines store companded 8-bit samples (square-root law): half the RAM
+ * of 16-bit for the same 0.74 s, with a little extra grit in the repeats. */
+static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
+VS_INLINE int8_t dly_enc(float x)
+{
+    float a = x < 0 ? -x : x; if (a > 1.0f) a = 1.0f;
+    float g = 0.41f + 0.59f * a;                     /* sqrt via two Newton steps */
+    if (a > 0) { g = 0.5f * (g + a / g); g = 0.5f * (g + a / g); } else g = 0;
+    int q = (int)(g * 127.0f + 0.5f);
+    return (int8_t)(x < 0 ? -q : q);
+}
+VS_INLINE float dly_dec(int8_t q)
+{
+    float g = (float)q * (1.0f / 127.0f);
+    return g < 0 ? -g * g : g * g;
+}
 static float dly_cur = 11025.0f, dly_lp_l, dly_lp_r;
 
 static const uint16_t comb_len[4] VS_AUDIO_DATA = { 1116, 1188, 1277, 1356 };
@@ -782,17 +797,16 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             dly_cur += (m.dl_target - dly_cur) * 0.0004f;
             float rp = (float)dly_w - dly_cur + (float)DLY_SIZE;
             unsigned i = (unsigned)rp; float f = rp - (float)i;
-            const float k = 1.0f / 30000.0f;
-            float l0 = dly_l[i & (DLY_SIZE - 1)] * k, l1 = dly_l[(i + 1) & (DLY_SIZE - 1)] * k;
-            float r0 = dly_r[i & (DLY_SIZE - 1)] * k, r1 = dly_r[(i + 1) & (DLY_SIZE - 1)] * k;
+            float l0 = dly_dec(dly_l[i & (DLY_SIZE - 1)]), l1 = dly_dec(dly_l[(i + 1) & (DLY_SIZE - 1)]);
+            float r0 = dly_dec(dly_r[i & (DLY_SIZE - 1)]), r1 = dly_dec(dly_r[(i + 1) & (DLY_SIZE - 1)]);
             dl = l0 + (l1 - l0) * f;
             dr = r0 + (r1 - r0) * f;
             dly_lp_l += (dr - dly_lp_l) * m.dl_tone_a;
             dly_lp_r += (dl - dly_lp_r) * m.dl_tone_a;
             float wl = soft((dly_in + dly_lp_l * m.dl_fdbk) * m.dl_dirt) / (m.dl_dirt > 2.0f ? 1.2f : 1.0f);
             float wr = soft((dly_lp_r * m.dl_fdbk) * m.dl_dirt) / (m.dl_dirt > 2.0f ? 1.2f : 1.0f);
-            dly_l[dly_w] = (int16_t)(clampf(wl, -1.0f, 1.0f) * 30000.0f);
-            dly_r[dly_w] = (int16_t)(clampf(wr, -1.0f, 1.0f) * 30000.0f);
+            dly_l[dly_w] = dly_enc(wl);
+            dly_r[dly_w] = dly_enc(wr);
             dly_w = (dly_w + 1) & (DLY_SIZE - 1);
         }
 

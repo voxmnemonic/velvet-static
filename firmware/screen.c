@@ -100,9 +100,9 @@ void groove_screen_tap(uint32_t now) { (void)now; }
 /* ---------------- LCD streaming ---------------- */
 #define BAND_ROWS 16u
 _Static_assert(FM1_SCREEN_WIDTH * BAND_ROWS <= FM1_SCREEN_DMA_PIXELS, "band too large");
-static uint16_t band_buf[2][FM1_SCREEN_WIDTH * BAND_ROWS] __attribute__((aligned(4)));
+/* One band buffer: a band is only refilled once the previous DMA has finished. */
+static uint16_t band_buf[FM1_SCREEN_WIDTH * BAND_ROWS] __attribute__((aligned(4)));
 static int band_next = -1;          /* next band to send, -1 when idle */
-static unsigned band_which;
 static uint32_t frame_at;
 
 static void band_fill(uint16_t *buf, unsigned band)
@@ -123,13 +123,12 @@ static void lcd_pump(uint32_t now)
     while (band_next >= 0) {
         int pending = fm1_screen_pending();
         if (pending > 0) return;              /* still busy: come back next call */
-        uint16_t *buf = band_buf[band_which];
+        uint16_t *buf = band_buf;
         band_fill(buf, (unsigned)band_next);
         int r = fm1_screen_submit(0, (unsigned)band_next * BAND_ROWS, FM1_SCREEN_WIDTH, BAND_ROWS,
                                   buf, FM1_SCREEN_WIDTH * BAND_ROWS);
         if (r == 1) return;                   /* busy, buffer untouched: retry later */
         if (r < 0) { band_next = -1; return; }/* transport error: drop this frame */
-        band_which ^= 1u;
         if (++band_next >= (int)(FM1_SCREEN_HEIGHT / BAND_ROWS)) band_next = -1;
     }
 }

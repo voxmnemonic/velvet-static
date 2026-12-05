@@ -54,9 +54,10 @@ static struct {
     unsigned perf; int was_running, ever_played;
 } ui;
 
-/* Boot fire: half-resolution heat field, 0..15 */
-#define FIRE_W 120
-#define FIRE_H 120
+/* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
+#define FIRE_W 80
+#define FIRE_H 80
+#define FIRE_S 3
 static uint8_t fire[FIRE_W * FIRE_H];
 static uint32_t fire_step_at;
 
@@ -754,9 +755,9 @@ static void draw_boot(uint32_t now)
         if (burn && bt < 1500u) {
             /* the title is the fuel: its pixels catch, more of them each step */
             uint32_t chance = bt * 255u / 900u; if (chance > 255u) chance = 255u;
-            for (int y = 40; y < 74; ++y)
+            for (int y = 27; y < 50; ++y)
                 for (int x = 0; x < FIRE_W; ++x) {
-                    uint8_t c = vs_fb[(y * 2) * VS_W + x * 2];
+                    uint8_t c = vs_fb[(y * FIRE_S + 1) * VS_W + x * FIRE_S + 1];
                     if ((c == C_B4 || c == C_RED) && (vs_gfx_rand() & 255u) < chance) fire[y * FIRE_W + x] = 15;
                 }
             for (int x = 0; x < FIRE_W; ++x) fire[(FIRE_H - 1) * FIRE_W + x] = (uint8_t)(bt > 300u ? 15 : bt / 20u);
@@ -771,8 +772,7 @@ static void draw_boot(uint32_t now)
             uint8_t h = fire[y * FIRE_W + x];
             if (!h) continue;
             uint8_t c = fire_color[h];
-            uint8_t *d = &vs_fb[(y * 2) * VS_W + x * 2];
-            d[0] = d[1] = d[VS_W] = d[VS_W + 1] = c;
+            vs_gfx_rect(x * FIRE_S, y * FIRE_S, FIRE_S, FIRE_S, c);
         }
     if (t > 3300u) vs_gfx_text_center(VS_W / 2, 200, "ALL GRIDS LEAD BACK HERE", C_B2, 1);
     /* curtains part between 400 and 1500 ms */
