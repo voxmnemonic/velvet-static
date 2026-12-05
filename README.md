@@ -141,7 +141,7 @@ tools/      assemble_firmware.sh  fm1_open (pinned) + these sources + patches
 2. replaces `app/screen.c` (keeps the SDK's no-LTO entry-unit handling)
 3. patches `app/board/audio.c` to call `vs_render()` instead of `fm1_engine_render()`
 4. patches `app/midi_router.c` to route incoming MIDI to the drums
-5. sets the version string to `VS 0.1`
+5. sets the version string to `V01` (Build.ps1 accepts only V01–V999)
 
 The stock update protocol (`transfer.c`) stays, so the M-VAVE workbench and
 community installers can still flash it back.

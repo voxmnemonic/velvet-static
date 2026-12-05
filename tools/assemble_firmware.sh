@@ -60,7 +60,7 @@ patch("app/midi_router.c", [
     ("    (void)fm1_midi_post(m, n);\n", "    vs_device_midi(m, n);\n"),
 ])
 patch("app/version.h", [
-    ('#define FM1_RELEASE_VERSION "V14"', '#define FM1_RELEASE_VERSION "VS 0.1"'),
+    ('#define FM1_RELEASE_VERSION "V14"', '#define FM1_RELEASE_VERSION "V01"'),  # Build.ps1 accepts V01..V999
 ])
 print("patched audio.c, midi_router.c, version.h")
 PY
