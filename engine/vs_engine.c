@@ -652,8 +652,15 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
     for (unsigned i = 0; i < 2 * frames; ++i) out[i] = 0;
 #if defined(VS_KEEP_RAM) && VS_KEEP_RAM
     /* diagnostic: silent, but keep every audio buffer allocated */
-    dly_l[dly_w] = 0; dly_r[dly_w] = 0; cho_buf[cho_w] = 0;
-    comb_buf[1][3][0] = 0; ap_buf[1][1][0] = 0; dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+    {   /* read and write through volatile so the linker cannot drop them */
+        static volatile int32_t keep_sink;
+        volatile int8_t *dl = dly_l, *dr = dly_r;
+        volatile int16_t *cb = cho_buf, *cm = &comb_buf[0][0][0], *ap = &ap_buf[0][0][0];
+        keep_sink += dl[dly_w] + dr[dly_w] + cb[cho_w & (CHO_SIZE - 1)]
+                   + cm[dly_w % (2u * 4u * (1356u + SPREAD))] + ap[dly_w % (2u * 2u * (556u + SPREAD))];
+        dl[dly_w] = 0; dr[dly_w] = 0;
+        dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+    }
 #endif
     return;
 #endif
