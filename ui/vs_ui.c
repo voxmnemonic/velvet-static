@@ -201,6 +201,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         ui.view = VIEW_FX;
     }
     if (press & (1u << VS_B_GLO)) ui.view = VIEW_GLO;
+    if (press & (1u << VS_B_HOME)) ui.view = VIEW_SEQ;      /* HOME: back to the home screen */
     if (press & (1u << VS_B_OCT_DOWN)) {
         if (held & (1u << VS_B_EDIT)) {
             for (int s = 0; s < VS_MAX_STEPS; ++s) pat()->steps[ui.track][s] = 0;
@@ -283,16 +284,9 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         }
     }
 
-    /* --- volume knob drives master OUT once it moves --- */
-    int kn = in->knob;
-    if (!ui.knob_init) { ui.knob_last = kn; ui.knob_init = 1; }
-    int dk = kn - ui.knob_last; if (dk < 0) dk = -dk;
-    if (dk > 12) {
-        ui.knob_last = kn;
-        vs_mparam_set(VS_M_OUT, kn * 127 / 1023);
-        char b[16]; scopy(b, "OUT ", sizeof b); char n[4]; sint(n, kn * 127 / 1023, 1); scat(b, n, sizeof b);
-        vs_ui_notice(b, now, 800);
-    }
+    /* The MASTER knob is hardware volume (SDK output level, set by the
+     * platform each loop); OUT on the FX OUTPUT page trims the engine. */
+    (void)in->knob;
 }
 
 /* ------------------------------------------------------------------ */

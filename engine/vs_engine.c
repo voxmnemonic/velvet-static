@@ -160,15 +160,16 @@ static volatile uint32_t skip_tick[VS_TRACKS];
 static volatile uint8_t skip_valid[VS_TRACKS];
 
 /* FX buffers */
-#define CHO_SIZE 2048u
-#if defined(VS_LOWMEM) && VS_LOWMEM
-#define DLY_SIZE 4096u          /* diagnostic: 8 KB of delay, ~56 KB more heap */
-#else
-#define DLY_SIZE 32768u
-#endif
+#define CHO_SIZE 512u           /* longest tap is 220 + 265 samples */
+/* The delay runs at 1/8 rate (5.5 kHz): 0.74 s in 8 KB. Its repeats are
+ * darker and grittier, and the SDK keeps the free RAM it needs. */
+#define DLY_DECIM 8u
+#define DLY_SIZE 4096u
+#define DLY_SPAN (DLY_SIZE * DLY_DECIM)       /* in full-rate samples */
 static int16_t cho_buf[CHO_SIZE];       /* Q14 */ static unsigned cho_w; static uint32_t cho_lfo;
 /* Delay lines hold companded 8-bit samples (square law): 0.74 s in 64 KB. */
-static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w;
+static int8_t dly_l[DLY_SIZE], dly_r[DLY_SIZE]; static unsigned dly_w, dly_phase;
+static int32_t dly_acc_l, dly_acc_r;
 static uint32_t dly_cur = 11025u << 16; static int32_t dly_lp_l, dly_lp_r;
 
 static const uint16_t comb_len[4] VS_AUDIO_DATA = { 1116, 1188, 1277, 1356 };
@@ -349,7 +350,7 @@ static void recompute_master(void)
     m.swing_q16 = p[VS_M_SWING] * 170;                      /* up to 0.33 */
     unsigned d = (p[VS_M_DLTIME] * 12) >> 7;
     uint32_t len = (uint32_t)(((uint64_t)m.step_q8 * div_x12[d]) / (12u * 256u));
-    if (len > DLY_SIZE - 4) len = DLY_SIZE - 4;
+    if (len > DLY_SPAN - 32) len = DLY_SPAN - 32;
     if (len < 16) len = 16;
     m.dl_target_q16 = len << 16;
 }
@@ -618,7 +619,7 @@ VS_INLINE void silence_all(void)
         for (unsigned k = 0; k < 4; ++k) { comb_lp[ch][k] = 0; for (unsigned i = 0; i < 1356 + SPREAD; ++i) comb_buf[ch][k][i] = 0; }
         for (unsigned k = 0; k < 2; ++k) for (unsigned i = 0; i < 556 + SPREAD; ++i) ap_buf[ch][k][i] = 0;
     }
-    dly_lp_l = dly_lp_r = 0; gate_env = 0; duck_env = 0;
+    dly_lp_l = dly_lp_r = 0; dly_acc_l = dly_acc_r = 0; dly_phase = 0; gate_env = 0; duck_env = 0;
     master_lp_l = master_lp_r = mdc_xl = mdc_yl = mdc_xr = mdc_yr = 0;
     stop_fading = 0; stop_gain = Q30;
     fx_cho_left = fx_dly_left = fx_rv_left = master_left = 0;
@@ -776,7 +777,7 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 
         /* keep each effect awake while it has input, then for its tail */
         if (cho_in) fx_cho_left = 2 * CHO_SIZE;
-        if (dly_in) fx_dly_left = 2 * DLY_SIZE;
+        if (dly_in) fx_dly_left = 2 * DLY_SPAN;
         if (vrb_in) fx_rv_left = 8 * 1400;
         if (dry_l | dry_r) master_left = 8192;
         int32_t cl = 0, cr = 0, dl = 0, dr = 0, rl = 0, rr = 0;
@@ -806,8 +807,11 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             --fx_dly_left;
             int32_t diff = (int32_t)(m.dl_target_q16 - dly_cur);
             dly_cur += (uint32_t)(diff >> 11);
-            uint32_t rp = ((dly_w + DLY_SIZE) << 16) - dly_cur;
-            uint32_t i = rp >> 16; int32_t f = (int32_t)(rp & 0xffffu);
+            /* read position in full-rate samples (Q16), mapped onto the 1/8-rate line */
+            uint32_t wpos = ((dly_w * DLY_DECIM + dly_phase) << 16);
+            uint32_t rp = (wpos - dly_cur) & ((DLY_SPAN << 16) - 1u);
+            uint32_t pd = rp / DLY_DECIM;
+            uint32_t i = pd >> 16; int32_t f = (int32_t)(pd & 0xffffu);
             int32_t l0 = tab_dly_dec_q24[(uint8_t)dly_l[i & (DLY_SIZE - 1)]];
             int32_t l1 = tab_dly_dec_q24[(uint8_t)dly_l[(i + 1) & (DLY_SIZE - 1)]];
             int32_t r0 = tab_dly_dec_q24[(uint8_t)dly_r[i & (DLY_SIZE - 1)]];
@@ -819,9 +823,13 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             int32_t wl = soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
             int32_t wr = soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16));
             if (m.dl_dirt_q16 > 2 * 65536) { wl = MULQ(wl, K_Q24(0.8333), 24); wr = MULQ(wr, K_Q24(0.8333), 24); }
-            dly_l[dly_w] = dly_enc(wl);
-            dly_r[dly_w] = dly_enc(wr);
-            dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+            dly_acc_l += wl >> 3; dly_acc_r += wr >> 3;   /* average 8 samples */
+            if (++dly_phase == DLY_DECIM) {
+                dly_l[dly_w] = dly_enc(dly_acc_l);
+                dly_r[dly_w] = dly_enc(dly_acc_r);
+                dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+                dly_acc_l = dly_acc_r = 0; dly_phase = 0;
+            }
             if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = fx_dly_left > 4096 ? fx_dly_left : 4096;
         }
 

@@ -40,6 +40,8 @@ int fm1_ble_forget_bonds(void) { return 0; }
 void fm1_ble_get_status(struct fm1_ble_status *s) { memset(s, 0, sizeof *s); }
 int fm1_ble_get_device(unsigned i, struct fm1_ble_device *d) { (void)i; memset(d, 0, sizeof *d); return -1; }
 int fm1_bluetooth_configure(unsigned f) { (void)f; return 0; }
+int groove_master_update(unsigned adc) { (void)adc; return 0; }
+unsigned fm1_engine_output_level(void) { return 100; }
 void fm1_bluetooth_get_status(struct fm1_bluetooth_status *s) { memset(s, 0, sizeof *s); }
 
 /* the functions under test, plus the UI hook that calls save */

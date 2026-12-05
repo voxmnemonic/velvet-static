@@ -232,6 +232,16 @@ void groove_screen_control(void)
     for (unsigned i = 0; i < 7; ++i) in.enc[i] = c.encoders[i];
     in.knob = c.knob;
     uint32_t now = fm1_millis();
+    /* MASTER knob -> SDK output level. The output stage scales by this, so
+     * without it the FM-1 is silent (the stock screen did the same). */
+    if (groove_master_update(c.knob)) {
+        char note[16] = "VOLUME ";
+        unsigned level = fm1_engine_output_level() * 100u / 127u, n = 7;
+        if (level >= 100) note[n++] = '1';
+        if (level >= 10) note[n++] = (char)('0' + (level / 10) % 10);
+        note[n++] = (char)('0' + level % 10); note[n] = 0;
+        vs_ui_notice(note, now, 900);
+    }
     vs_ui_update(&in, now);
     leds_update();
     health_check(now);
