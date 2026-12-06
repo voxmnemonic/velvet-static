@@ -101,6 +101,19 @@ int main(void)
     CHECK(project_erase(3) == 0 && project_info(3, nm) == 0, "clear slot");
     CHECK(project_load(3) != 0, "cleared slot will not load");
     CHECK(project_info(9, nm) == 1, "other slot untouched");
+    /* an older v4 project (no bass) still loads, with flat bass */
+    {
+        struct vs_header h4 = { VS_PMAGIC, 4u, 0, (uint32_t)VS_STATE_V4_BYTES, 0 };
+        struct vs_state old = *st; old.param[0][VS_TUNE] = 77; old.slot = 5;
+        memcpy(old.name, "OLD SAVE    ", 12);
+        h4.crc = vs_crc32(&old, VS_STATE_V4_BYTES);
+        uint32_t at = VS_PROJ_BASE + 5u * VS_SLOT_BYTES;
+        memset(part + at, 0xff, VS_SLOT_BYTES);
+        memcpy(part + at, &h4, sizeof h4); memcpy(part + at + sizeof h4, &old, VS_STATE_V4_BYTES);
+        st->bass[0] = 99;
+        CHECK(project_info(5, nm) == 1 && strcmp(nm, "OLD SAVE") == 0, "v4 slot listed");
+        CHECK(project_load(5) == 0 && st->param[0][VS_TUNE] == 77 && st->bass[0] == 0, "v4 slot loads, bass flat");
+    }
     /* MIDI routing */
     vs_device_midi((const uint8_t[]){0xfa}, 1);
     int32_t buf[256]; vs_render(buf, 128);

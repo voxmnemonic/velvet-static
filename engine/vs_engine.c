@@ -117,13 +117,14 @@ struct vs_coef {
     int32_t svf_a1, svf_a2, svf_a3;                                /* Q28 */
     struct vs_dirt d;
     int32_t cho, dly, vrb, duck, level, pan_l, pan_r;              /* Q24 */
+    int32_t bass;                                                  /* Q24 low-shelf gain, 0..3 */
 };
 
 struct vs_voice {
     uint32_t car, mod, sub_ph, metal[6];
     int32_t amp, penv, mod_env, nz_env, fade;                      /* Q30 */
     int32_t click;                                                 /* Q24 level, decays */
-    int32_t fb1, fb2, nz_lp, dc_x, dc_y, ic1, ic2, crush_v;        /* Q24 */
+    int32_t fb1, fb2, nz_lp, dc_x, dc_y, ic1, ic2, crush_v, bass_lp;  /* Q24 */
     int32_t gain;                                                  /* Q24 */
     uint32_t drive_boost, pitch_mul;                               /* Q16 */
     int crush_n, gate_left, hold_left;
@@ -328,6 +329,7 @@ static void recompute_track(unsigned t)
     c->choke = (p[VS_CHOKE] * 4) >> 7;
     int g = p[VS_GATE];
     c->gate = g ? 441 + g * g * 26460 / 16129 : 0;
+    c->bass = st.bass[t] * st.bass[t] * 3120;             /* up to 3.0: about +12 dB */
 }
 
 static void recompute_master(void)
@@ -468,6 +470,8 @@ void vs_engine_load_defaults(void)
     static const char untitled[VS_NAME_LEN] = { 'U','N','T','I','T','L','E','D',' ',' ',' ',' ' };
     for (unsigned i = 0; i < VS_NAME_LEN; ++i) st.name[i] = untitled[i];
     st.slot = 0xff;
+    for (unsigned t = 0; t < VS_TRACKS; ++t) st.bass[t] = 0;
+    st.bass[0] = 40; st.bass[5] = 30;          /* a little extra weight on kick and tom */
     load_demo();
 }
 
@@ -511,6 +515,13 @@ void vs_param_set(unsigned t, unsigned p, int v)
 {
     if (t >= VS_TRACKS || p >= VS_NPARAM) return;
     st.param[t][p] = (uint8_t)clampi(v, 0, 127);
+    recompute_track(t);
+}
+
+void vs_bass_set(unsigned t, int v)
+{
+    if (t >= VS_TRACKS) return;
+    st.bass[t] = (uint8_t)clampi(v, 0, 127);
     recompute_track(t);
 }
 
@@ -649,7 +660,7 @@ VS_INLINE void silence_all(void)
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
         struct vs_voice *v = &voice[t];
         v->amp = v->nz_env = v->click = 0; v->ratchet_left = 0; v->hold_left = 0;
-        v->ic1 = v->ic2 = 0; v->dc_x = v->dc_y = 0;
+        v->ic1 = v->ic2 = 0; v->dc_x = v->dc_y = 0; v->bass_lp = 0;
     }
     for (unsigned i = 0; i < DLY_SIZE; ++i) { dly_l[i] = 0; dly_r[i] = 0; }
     for (unsigned i = 0; i < CHO_SIZE; ++i) cho_buf[i] = 0;
@@ -795,6 +806,11 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
                 v->ic1 = 2 * v1 - v->ic1;
                 v->ic2 = 2 * v2 - v->ic2;
                 x = v2;
+            }
+            /* BASS: low shelf, the band under ~120 Hz added back in */
+            if (c->bass) {
+                v->bass_lp += MULQ(x - v->bass_lp, K_Q30(0.016953), 30);
+                x += MULQ(v->bass_lp, c->bass, 24);
             }
             /* DC blocker (rectifiers and fuzz leave offset) */
             int32_t y = x - v->dc_x + MULQ(v->dc_y, K_Q30(0.999), 30);
@@ -1097,6 +1113,7 @@ int vs_state_valid(const struct vs_state *s)
     }
     if (s->current >= VS_PATTERNS) return 0;
     if (s->slot >= VS_SLOTS && s->slot != 0xff) return 0;
+    for (unsigned t = 0; t < VS_TRACKS; ++t) if (s->bass[t] > 127) return 0;
     for (unsigned i = 0; i < VS_NAME_LEN; ++i)
         if (s->name[i] < 0x20 || s->name[i] > 0x5f) return 0;
     for (unsigned i = 0; i < VS_PATTERNS; ++i)

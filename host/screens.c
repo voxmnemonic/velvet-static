@@ -99,6 +99,19 @@ int main(void)
     tick_ms(700); dump("room_a");
     tick_ms(230); dump("room_b");
     tick_ms(410); dump("room_c");
+    tick_ms(2200); dump("room_d");             /* the man in the well is up */
+    tick_ms(1700); dump("room_e");
+    /* SCL tap: BASS; ARP tap: MIXER (K1 nudges the kick) */
+    press_button(VS_B_HOME); press_button(VS_B_SCL);
+    in.enc[2] = 20; step(); tick_ms(300); dump("bass");
+    press_button(VS_B_ARP);
+    in.enc[3] = -10; step(); tick_ms(300); dump("mixer");
+    /* SCL held with a step key still sets the length, and does not open BASS */
+    press_button(VS_B_SEQ);
+    in.buttons = 1u << VS_B_SCL; in.keys = 1u << 4; step(); in.keys = 0; step(); in.buttons = 0; step();
+    { int got = 0; for (int t = 0; t < 8; ++t) got |= vs_state()->pattern[vs_state()->current].length[t] == 3;
+      if (!got) { printf("FAIL: SCL+step length\n"); return 1; } }
+    { uint8_t led[41]; vs_ui_leds(led); if (led[VS_B_SCL]) { printf("FAIL: SCL hold opened BASS\n"); return 1; } }
     printf("ok\n");
     return 0;
 }

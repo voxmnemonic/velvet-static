@@ -28,7 +28,7 @@
 #define VS_SLOT_BYTES   (VS_SLOT_SECTORS * FM1_FLASH_SECTOR_BYTES)
 #define VS_MAGIC        0x54564c56u   /* "VLVT": working copy (A/B) */
 #define VS_PMAGIC       0x50564c56u   /* "VLVP": project slot */
-#define VS_VERSION      4u   /* 4: project name + slot in the state */
+#define VS_VERSION      5u   /* 5: per-track bass appended (v4 saves still load) */
 /* Layout: working copy A/B, then VS_SLOTS project slots. */
 #define VS_PROJ_BASE    (VS_FLASH_BASE + 2u * VS_SLOT_BYTES)
 _Static_assert(GROOVE_SAMPLE_OFFSET + (2u + VS_SLOTS) * 3u * 4096u <= GROOVE_LIBRARY_OFFSET,
@@ -46,9 +46,15 @@ static uint32_t save_sequence;
 static int record_read(uint32_t at, uint32_t magic, struct vs_header *h, struct vs_state *s)
 {
     if (fm1_flash_read(at, h, sizeof *h) != FM1_FLASH_OK) return -1;
-    if (h->magic != magic || h->version != VS_VERSION || h->size != sizeof *s) return -1;
-    if (fm1_flash_read(at + sizeof *h, s, sizeof *s) != FM1_FLASH_OK) return -1;
-    if (vs_crc32(s, sizeof *s) != h->crc || !vs_state_valid(s)) return -1;
+    if (h->magic != magic) return -1;
+    size_t bytes;
+    if (h->version == VS_VERSION && h->size == sizeof *s) bytes = sizeof *s;
+    else if (h->version == 4u && h->size == VS_STATE_V4_BYTES) bytes = VS_STATE_V4_BYTES;   /* older save */
+    else return -1;
+    if (fm1_flash_read(at + sizeof *h, s, bytes) != FM1_FLASH_OK) return -1;
+    if (vs_crc32(s, bytes) != h->crc) return -1;
+    if (bytes < sizeof *s) for (unsigned t = 0; t < VS_TRACKS; ++t) s->bass[t] = 0;   /* v4: flat */
+    if (!vs_state_valid(s)) return -1;
     return 0;
 }
 static int slot_read(unsigned slot, struct vs_header *h, struct vs_state *s)
@@ -135,7 +141,9 @@ static int project_info(unsigned slot, char name[13])
     uint32_t at = VS_PROJ_BASE + slot * VS_SLOT_BYTES;
     name[0] = 0;
     if (slot >= VS_SLOTS || fm1_flash_read(at, &h, sizeof h) != FM1_FLASH_OK) return 0;
-    if (h.magic != VS_PMAGIC || h.version != VS_VERSION || h.size != sizeof(struct vs_state)) return 0;
+    if (h.magic != VS_PMAGIC) return 0;
+    if (!(h.version == VS_VERSION && h.size == sizeof(struct vs_state)) &&
+        !(h.version == 4u && h.size == VS_STATE_V4_BYTES)) return 0;
     char raw[VS_NAME_LEN];
     if (fm1_flash_read(at + sizeof h + offsetof(struct vs_state, name), raw, sizeof raw) != FM1_FLASH_OK) return 0;
     int n = VS_NAME_LEN;

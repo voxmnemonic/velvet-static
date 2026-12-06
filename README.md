@@ -13,7 +13,7 @@ graphics, fonts or layouts are reused.
 | Engine, sequencer, FX | Done. Host-tested: renders clean, no NaNs or clipping, ASan/UBSan clean |
 | Screen UI and panel logic | Done. Host-tested; every page rendered and inspected |
 | Browser preview | Done. Same C sources compiled to WebAssembly (`tools/build_web.sh`) |
-| Flash save/load | Done. A/B slots with CRC and commit-last; power-cut and corruption tests pass |
+| Flash save/load | Done. A/B slots with CRC and commit-last; power-cut and corruption tests pass. Saves from before the BASS page still load (bass flat) |
 | FM-1 device glue | Written against fm1_open V14 and type-checked against the SDK headers. **Not yet compiled with JieLi's toolchain or run on hardware.** |
 
 Not built for the device yet: the FM-1 compiler (JieLi 2.5.3) wasn't available
@@ -76,7 +76,9 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits, moths swarm a swaying bulb with the hats, and the Crawler (a scrap-metal thing with one red eye) bolts and chatters on snare hits. HOME or SEQ goes back to the grid.
+- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room trailing cables with plugs swinging under them, flapping harder with the hats. A man stands waist-deep in a mud pond and hurls clods of dirt at you on snare hits; they splat on the glass, run and fade. Now and then a man hauls himself out of the well, says "KATABASIS", and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
+- BASS (tap SCL): a low-end boost per track, flat to about +12 dB below 120 Hz. K1–K4 move four tracks at a time, the bank of the selected track (pick the other four with a track key). Tap SCL again for the grid.
+- MIXER (tap ARP): a level fader and live meter per track, K1–K4 as on BASS.
 - Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
 - Easter eggs (spoilers):
   - Hold all three performance keys to find the seam.
@@ -108,6 +110,7 @@ White keys are the 16 steps of the current page; OCT-/OCT+ page through 1–64.
 | LFO + step | Accent |
 | ARP + step | Cycle ratchet 1→4 |
 | SCL + step | Set track length to that step |
+| SCL tap / ARP tap | BASS page / MIXER page (a tap is a press under half a second with no step key) |
 | HOME + step | Select pattern 1–16 |
 | EDIT + black key | Mute track |
 | EDIT + OCT- / OCT+ | Clear track / copy pattern to next slot |

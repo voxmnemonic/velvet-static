@@ -5,7 +5,7 @@
 #include "vs_gfx.h"
 #include "../engine/vs_engine.h"
 
-enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER };
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER, VIEW_BASS, VIEW_MIX };
 
 static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
 static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
@@ -57,8 +57,11 @@ static struct {
     int confirm_key; uint32_t confirm_until;           /* armed double-press action */
     char slot_name[VS_SLOTS][13]; uint8_t slot_used[VS_SLOTS], slots_known;
     /* Usher scene */
-    uint8_t scene_fire_ready, snare_prev; uint32_t fire_at, crawl_burst_until, crawl_talk_until;
-    int crawl_x, crawl_dir; uint32_t crawl_at;
+    uint8_t scene_fire_ready, snare_prev; uint32_t fire_at;
+    uint32_t throw_at; int16_t clod_tx, clod_ty; uint8_t clod_landed;          /* the pond man's throw */
+    struct { int16_t x, y; uint32_t born; } splat[5]; uint8_t splat_next;
+    /* SCL / ARP: a tap opens BASS / MIXER, held with a step key they edit */
+    uint32_t scl_at, arp_at; uint8_t scl_used, arp_used;
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -160,6 +163,7 @@ static void step_press(int i, uint32_t held, uint32_t now)
         return;
     }
     if (held & (1u << VS_B_SCL)) {            /* SCL + key: length */
+        ui.scl_used = 1;
         p->length[t] = (uint8_t)(s + 1);
         char b[24]; scopy(b, "LENGTH ", sizeof b); char n[4]; sint(n, s + 1, 1); scat(b, n, sizeof b);
         vs_ui_notice(b, now, 900);
@@ -170,6 +174,7 @@ static void step_press(int i, uint32_t held, uint32_t now)
     if (held & (1u << VS_B_LFO)) {            /* LFO + key: accent */
         v = (uint8_t)((v & VS_STEP_ACCENT) ? (v & ~VS_STEP_ACCENT) : (v | VS_STEP_ACCENT | VS_STEP_ON));
     } else if (held & (1u << VS_B_ARP)) {     /* ARP + key: ratchet 1..4 */
+        ui.arp_used = 1;
         unsigned r = ((v >> 2) & 3u) + 1u; if (!(v & VS_STEP_ON)) r = 0;
         v = (uint8_t)((v & ~VS_STEP_RATCHET) | VS_STEP_ON | ((r & 3u) << 2));
         char b[16]; scopy(b, "RATCHET X", sizeof b); char n[3]; sint(n, (int)(r & 3u) + 1, 1); scat(b, n, sizeof b);
@@ -259,6 +264,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (ui.boot_start == 0xffffffffu) ui.boot_start = now;
     uint32_t held = in->buttons, press = in->buttons & ~ui.prev_buttons;
     uint32_t kpress = in->keys & ~ui.prev_keys;
+    uint32_t release = ui.prev_buttons & ~in->buttons;
     ui.prev_buttons = in->buttons; ui.prev_keys = in->keys;
 
     if (ui.view == VIEW_BOOT) {
@@ -282,6 +288,13 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         ui.view = VIEW_FX;
     }
     if (press & (1u << VS_B_GLO)) ui.view = VIEW_GLO;
+    /* SCL / ARP: a quick tap on its own opens BASS / MIXER (tap again: grid) */
+    if (press & (1u << VS_B_SCL)) { ui.scl_at = now; ui.scl_used = 0; }
+    if (press & (1u << VS_B_ARP)) { ui.arp_at = now; ui.arp_used = 0; }
+    if ((release & (1u << VS_B_SCL)) && !ui.scl_used && now - ui.scl_at < 500u)
+        ui.view = ui.view == VIEW_BASS ? VIEW_SEQ : VIEW_BASS;
+    if ((release & (1u << VS_B_ARP)) && !ui.arp_used && now - ui.arp_at < 500u)
+        ui.view = ui.view == VIEW_MIX ? VIEW_SEQ : VIEW_MIX;
     if (press & (1u << VS_B_HOME)) {                         /* HOME: the Usher's room, again: the grid */
         if (ui.view == VIEW_USHER) ui.view = VIEW_SEQ;
         else { ui.view = VIEW_USHER; ui.scene_fire_ready = 0; }
@@ -375,6 +388,10 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
             vs_mparam_set((unsigned)p, v);
         } else if (ui.view == VIEW_GLO) {
             glo_edit(k, d, now);
+        } else if (ui.view == VIEW_BASS || ui.view == VIEW_MIX) {   /* K1-K4: the selected track's bank of four */
+            int t = (ui.track & ~3) + k;
+            if (ui.view == VIEW_BASS) vs_bass_set((unsigned)t, st->bass[t] + d);
+            else vs_param_set((unsigned)t, VS_LEVEL, st->param[t][VS_LEVEL] + d);
         } else {                                   /* SEQ: quick sound shaping */
             static const uint8_t quick[4] = { VS_DRIVE, VS_DTYPE, VS_DECAY, VS_TUNE };
             int p = quick[k], step = param_step(p);
@@ -690,8 +707,9 @@ static const uint8_t fire_color[16] = {
 /* ---------------- The Usher's room (HOME) ----------------
  * Full-screen scene, all reacting to the music:
  *   kick  -> floor flames rise, the Usher's eyes flare, the picture shakes
- *   snare -> the bulb stutters, the Crawler bolts and chatters
- *   hats  -> the moths around the bulb get agitated
+ *   snare -> the bulb stutters, the man in the pond throws dirt at you
+ *   hats  -> the blue birds flap harder, cables swinging
+ *   and a man climbs out of the well now and then to say one word
  * Every figure here is original to Velvet Static. */
 static void scene_flames(uint32_t now)
 {
@@ -738,21 +756,6 @@ static void scene_bulb(uint32_t now, int *bx, int *by)
     *bx = x; *by = y;
 }
 
-static void scene_moths(uint32_t now, int bx, int by)
-{
-    int hats = (int)(vs_track_activity(3) > vs_track_activity(4) ? vs_track_activity(3) : vs_track_activity(4));
-    for (int i = 0; i < 9; ++i) {
-        int speed = 3 + i % 3 + hats / 50;
-        int ph = (int)(now / 16u) * speed / 4 + i * 29;
-        int r = 9 + (i % 3) * 6 + hats / 30 + (int)(vs_gfx_rand() % (uint32_t)(1 + hats / 40));
-        int x = bx + vs_gfx_isin(ph + 64) * r / 127, y = by + vs_gfx_isin(ph) * r / 160;
-        int flap = (int)((now / 60u + (unsigned)i) & 1u);
-        vs_gfx_rect(x, y, 2, 2, C_B2);
-        vs_gfx_rect(x - 2, y - (flap ? 1 : 0), 2, flap ? 2 : 1, C_B1);
-        vs_gfx_rect(x + 2, y - (flap ? 1 : 0), 2, flap ? 2 : 1, C_B1);
-    }
-}
-
 /* The Magic Maker, twice the size: velvet hood, a face of static, two eyes
  * weeping blue light. */
 static void scene_usher(uint32_t now, int cx, int top)
@@ -791,47 +794,165 @@ static void scene_usher(uint32_t now, int cx, int top)
     vs_gfx_rect(cx - 12, ey, 6, 4, eye); vs_gfx_rect(cx + 6, ey, 6, 4, eye);
 }
 
-/* The Crawler: a scuttling thing of scrap and rivets with one red eye.
- * It wanders the floor, bolts on snare hits, and clicks to itself. */
-static void scene_crawler(uint32_t now)
+/* Blue birds, each carrying a length of cable with a plug swinging under it.
+ * They flap harder with the hats. */
+static void scene_birds(uint32_t now)
 {
+    int hats = (int)(vs_track_activity(3) > vs_track_activity(4) ? vs_track_activity(3) : vs_track_activity(4));
+    for (int i = 0; i < 4; ++i) {
+        int dir = (i & 1) ? -1 : 1;
+        int x = (int)((now / 10u * (unsigned)(2 + i % 3) / 10u + (unsigned)i * 97u) % 300u) - 30;
+        if (dir < 0) x = VS_W - x;
+        int y = 26 + (i * 13) % 40 + vs_gfx_isin((int)(now / 6u) + i * 60) * 3 / 127;
+        int beat = (int)(now / (hats > 120 ? 55u : 140u)) + i;
+        static const int8_t wing[4] = { -5, -2, 3, -2 };
+        int dy = wing[beat & 3];
+        vs_gfx_line(x, y, x - 7, y + dy, C_TEAR1);
+        vs_gfx_line(x, y, x + 7, y + dy, C_TEAR1);
+        vs_gfx_rect(x - 3, y - 1, 7, 3, C_TEAR2);                  /* body */
+        vs_gfx_rect(x + dir * 4 - 1, y - 2, 3, 3, C_TEAR2);       /* head */
+        vs_gfx_pixel(x + dir * 4, y - 2, C_RED);                  /* eye */
+        vs_gfx_pixel(x + dir * 6, y - 1, C_S3);                   /* beak */
+        vs_gfx_pixel(x - dir * 5, y, C_TEAR3);                    /* tail */
+        /* cable from the feet, trailing and swinging */
+        int sw = vs_gfx_isin((int)(now / 5u) + i * 50) * 4 / 127;
+        int x1 = x - dir * 3 + sw / 2, y1 = y + 8, x2 = x - dir * 6 + sw, y2 = y + 16;
+        vs_gfx_line(x, y + 2, x1, y1, C_S3);
+        vs_gfx_line(x1, y1, x2, y2, C_S3);
+        vs_gfx_rect(x2 - 1, y2, 4, 4, C_S4);                      /* plug */
+        vs_gfx_pixel(x2, y2 + 4, C_B3); vs_gfx_pixel(x2 + 2, y2 + 4, C_B3);
+    }
+}
+
+/* The man in the pond: waist-deep in mud water, hurling clods at whoever is
+ * watching. Throws on snare hits (and now and then anyway); the clods hit
+ * the glass, splat, drip, and fade. */
+static void scene_pond(uint32_t now)
+{
+    const int px = 50, wy = 214;
     int snare = (int)vs_track_activity(1);
-    if (snare > 180 && ui.snare_prev <= 180) {             /* rising edge: bolt */
-        ui.crawl_burst_until = now + 450u;
-        if ((vs_gfx_rand() & 3u) == 0) ui.crawl_talk_until = now + 1200u;
+    uint32_t since = now - ui.throw_at;
+    if (since > 900u && ((snare > 180 && ui.snare_prev <= 180) || since > 3200u)) {
+        ui.throw_at = now; since = 0; ui.clod_landed = 0;
+        uint32_t r = vs_gfx_rand();
+        ui.clod_tx = (int16_t)(CX0 + 20 + (int)(r % 180u));
+        ui.clod_ty = (int16_t)(30 + (int)((r >> 8) % 150u));
     }
     ui.snare_prev = (uint8_t)snare;
-    if (!ui.crawl_dir) { ui.crawl_dir = 1; ui.crawl_x = 40; ui.crawl_at = now; }
-    int burst = (int32_t)(ui.crawl_burst_until - now) > 0;
-    while ((int32_t)(now - ui.crawl_at) >= 20) {
-        ui.crawl_at += 20u;
-        ui.crawl_x += ui.crawl_dir * (burst ? 3 : ((now / 900u) % 3u == 0 ? 0 : 1));   /* pauses, then creeps */
-        if (ui.crawl_x > CX1 - 18) { ui.crawl_x = CX1 - 18; ui.crawl_dir = -1; }
-        if (ui.crawl_x < CX0 + 14) { ui.crawl_x = CX0 + 14; ui.crawl_dir = 1; }
+    /* pond */
+    for (int y = -7; y <= 7; ++y) {
+        int hw = 36 - y * y * 36 / 56;
+        vs_gfx_hline(px - hw, wy + y, hw * 2, y < 0 ? C_MUD : C_BLACK);
     }
-    if ((now % 6400u) < 900u) ui.crawl_talk_until = ui.crawl_talk_until > now ? ui.crawl_talk_until : now + 200u;
-    int x = ui.crawl_x, y = 196, step = (int)((now / (burst ? 40u : 110u)) & 1u);
-    for (int k = -1; k <= 1; ++k) {                         /* six legs, alternating gait */
-        int lift = ((k + 1 + step) & 1) ? 2 : 0;
-        vs_gfx_line(x + k * 4, y + 2, x + k * 6 - 4, y + 7 - lift, C_S3);
-        vs_gfx_line(x + k * 4, y + 2, x + k * 6 + 4, y + 7 - (2 - lift), C_S3);
+    int rip = (int)((now / 120u) % 12u);
+    vs_gfx_hline(px - 12 - rip, wy - 1, 5, C_DIRT); vs_gfx_hline(px + 8 + rip, wy + 1, 5, C_DIRT);
+    /* him: torso, head, a mud-caked face */
+    vs_gfx_rect(px - 7, wy - 20, 15, 20, C_S2);
+    vs_gfx_rect(px - 7, wy - 9, 15, 9, C_MUD);
+    vs_gfx_rect(px - 4, wy - 32, 10, 12, C_B2);
+    vs_gfx_rect(px - 4, wy - 33, 10, 3, C_MUD);
+    vs_gfx_rect(px - 2, wy - 28, 2, 2, C_BLACK); vs_gfx_rect(px + 2, wy - 28, 2, 2, C_BLACK);
+    vs_gfx_pixel(px, wy - 24, C_MUD); vs_gfx_pixel(px + 3, wy - 22, C_MUD);
+    vs_gfx_hline(px - 1, wy - 23, 4, since < 400u ? C_BLACK : C_S1);   /* grimace */
+    /* left arm digs in the water */
+    vs_gfx_line(px - 7, wy - 18, px - 14, wy - 4, C_B1);
+    /* right arm: wind up, release, reach back down */
+    int hx, hy;
+    if (since < 180u) { hx = px + 6; hy = wy - 44; }
+    else if (since < 300u) { hx = px + 22; hy = wy - 28; }
+    else { hx = px + 15; hy = wy - 6; }
+    vs_gfx_line(px + 7, wy - 18, hx, hy, C_B1);
+    if (since < 180u) vs_gfx_rect(hx - 2, hy - 2, 5, 4, C_DIRT);
+    /* the clod in flight, growing as it comes at the glass */
+    if (since >= 180u && since < 560u) {
+        int t = (int)(since - 180u);
+        int cx = px + 22 + (ui.clod_tx - px - 22) * t / 380;
+        int cy = wy - 28 + (ui.clod_ty - wy + 28) * t / 380 - vs_gfx_isin(t * 128 / 380) * 30 / 127;
+        int sz = 3 + t / 26;
+        vs_gfx_rect(cx - sz / 2, cy - sz / 2, sz, sz, C_DIRT);
+        vs_gfx_rect(cx - sz / 2, cy + sz / 2 - 1, sz, 2, C_MUD);
+    } else if (since >= 560u && !ui.clod_landed) {
+        ui.clod_landed = 1;
+        ui.splat[ui.splat_next].x = ui.clod_tx; ui.splat[ui.splat_next].y = ui.clod_ty;
+        ui.splat[ui.splat_next].born = ui.throw_at + 560u ? ui.throw_at + 560u : 1u;
+        ui.splat_next = (uint8_t)((ui.splat_next + 1) % 5);
     }
-    vs_gfx_rect(x - 8, y - 3, 17, 6, C_S2);                 /* body: scrap plate */
-    vs_gfx_rect(x - 6, y - 5, 13, 2, C_S3);
-    vs_gfx_pixel(x - 6, y - 1, C_S4); vs_gfx_pixel(x + 6, y - 1, C_S4); vs_gfx_pixel(x, y + 1, C_S4);
-    int ex = x + ui.crawl_dir * 7;
-    int eye_on = (now % 2300u) > 120u;
-    vs_gfx_rect(ex - 1, y - 2, 3, 3, eye_on ? (burst ? C_FLASH : C_RED) : C_S1);
-    if ((int32_t)(ui.crawl_talk_until - now) > 0) {        /* it chatters */
-        static const char *const talk[4] = { "TK TK TK", "KLIK", "TIKTIKTIK", "SKRT" };
-        const char *t = talk[(now / 1200u) % 4u];
-        int w = vs_gfx_text_width(t, 1) + 6, bx = x - w / 2, by = y - 18;
-        if (bx < CX0 + 2) bx = CX0 + 2;
-        if (bx + w > CX1 - 2) bx = CX1 - 2 - w;
-        vs_gfx_rect(bx, by, w, 11, C_B1);
-        vs_gfx_frame(bx, by, w, 11, C_B3);
-        vs_gfx_line(x, by + 11, x - ui.crawl_dir * 3, y - 6, C_B3);
-        vs_gfx_text(bx + 3, by + 2, t, C_BLACK, 1);
+}
+
+/* Splats on the glass: drawn last, over everything. */
+static void scene_splats(uint32_t now)
+{
+    for (int i = 0; i < 5; ++i) {
+        uint32_t age = now - ui.splat[i].born;
+        if (!ui.splat[i].born || age > 4200u) continue;
+        int x = ui.splat[i].x, y = ui.splat[i].y;
+        uint8_t c = age < 1800u ? C_DIRT : C_MUD;
+        int dither = age > 3200u;
+        uint32_t seed = ui.splat[i].born * 2654435761u;
+        for (int k = 0; k < 9; ++k) {                       /* lumpy blob + flecks */
+            int ph = (int)((seed >> (k * 3)) & 255u) + k * 28;
+            int r = k < 5 ? 5 : 12 + (int)((seed >> k) & 3u);
+            int bx = x + vs_gfx_isin(ph + 64) * r / 127, by = y + vs_gfx_isin(ph) * r / 127;
+            int sz = k < 5 ? 10 : 3;
+            if (!dither || ((k + (int)(now / 80u)) & 1)) vs_gfx_rect(bx - sz / 2, by - sz / 2, sz, sz, c);
+        }
+        int drip = (int)(age / 80u); if (drip > 26) drip = 26;    /* it runs down the glass */
+        if (!dither) {
+            vs_gfx_rect(x - 3, y + 4, 2, drip, C_MUD);
+            vs_gfx_rect(x + 3, y + 4, 2, drip * 2 / 3, C_MUD);
+            vs_gfx_vline(x, y + 5, drip / 2, C_MUD);
+        }
+    }
+}
+
+/* The man in the well: he hauls himself up over the stones, says the one
+ * word, and goes back down. Kicks jolt him upward. */
+static void scene_well(uint32_t now)
+{
+    const int wx = 196, ry = 210;
+    uint32_t t = now % 9600u;
+    int e;                                                       /* how far out, 0..24 */
+    if (t < 2800u) e = (int)t * 24 / 2800 - ((t / 230u) & 1u) * 2;   /* hauling, in heaves */
+    else if (t < 6000u) e = 24;
+    else if (t < 7600u) e = 24 - (int)(t - 6000u) * 24 / 1600;
+    else e = 0;
+    if (e < 0) e = 0;
+    if (e) e += (int)vs_track_activity(0) / 64;
+    /* the opening */
+    for (int y = -4; y <= 4; ++y) { int hw = 19 - y * y; vs_gfx_hline(wx - hw, ry + y, hw * 2, C_BLACK); }
+    /* him: grey skin, hair hanging over the face, holes for eyes */
+    int hy = ry + 4 - e;
+    vs_gfx_rect(wx - 5, hy, 11, 12, C_B1);
+    vs_gfx_rect(wx - 7, hy + 12, 15, 14, C_S1);                  /* shoulders */
+    vs_gfx_rect(wx - 6, hy - 2, 13, 3, C_S1);                    /* hair */
+    vs_gfx_vline(wx - 6, hy, 10, C_S1); vs_gfx_vline(wx + 6, hy, 11, C_S1);
+    vs_gfx_vline(wx - 3, hy + 1, 5, C_S1); vs_gfx_vline(wx + 4, hy + 1, 7, C_S1);
+    vs_gfx_rect(wx - 2, hy + 4, 2, 2, C_BLACK); vs_gfx_rect(wx + 2, hy + 4, 2, 2, C_BLACK);
+    int speaking = t >= 2800u && t < 6000u, mouth = speaking && ((now / 110u) & 1u);
+    vs_gfx_rect(wx - 1, hy + 8, 4, mouth ? 3 : 1, C_BLACK);
+    /* the well wall in front of him */
+    for (int row = 0; row < 4; ++row)
+        for (int b = 0; b < 4; ++b) {
+            int bx = wx - 22 + b * 11 + (row & 1) * 5, by = ry + 3 + row * 6;
+            int bw = 10; if (bx + bw > wx + 22) bw = wx + 22 - bx;
+            if (bx < wx - 22) { bw -= wx - 22 - bx; bx = wx - 22; }
+            vs_gfx_rect(bx, by, bw, 5, (b + row) & 1 ? C_S3 : C_S2);
+        }
+    vs_gfx_rect(wx - 23, ry, 47, 3, C_S4);                       /* rim */
+    if (e > 12) {                                                /* hands over the rim */
+        vs_gfx_line(wx - 7, hy + 14, wx - 15, ry, C_B1); vs_gfx_rect(wx - 18, ry - 1, 5, 3, C_B1);
+        vs_gfx_line(wx + 7, hy + 14, wx + 15, ry, C_B1); vs_gfx_rect(wx + 13, ry - 1, 5, 3, C_B1);
+    }
+    if (speaking) {                                              /* the word, letter by letter */
+        static const char word[] = "KATABASIS";
+        char b[10]; int n = (int)(t - 2800u) / 90; if (n > 9) n = 9;
+        for (int k = 0; k < n; ++k) b[k] = word[k];
+        b[n] = 0;
+        int bx = wx - 80, by = hy - 4;
+        vs_gfx_rect(bx, by, 60, 11, C_B1);
+        vs_gfx_frame(bx, by, 60, 11, C_B3);
+        vs_gfx_line(bx + 60, by + 6, wx - 7, hy + 6, C_B3);
+        vs_gfx_text(bx + 3, by + 2, b, C_BLACK, 1);
     }
 }
 
@@ -846,8 +967,9 @@ static void draw_room(uint32_t now)
     curtain(CX1, VS_W - CX1, 0, VS_H, sway + 90, 7);
     int bx, by;
     scene_bulb(now, &bx, &by);
-    scene_moths(now, bx, by);
+    (void)bx; (void)by;
     scene_usher(now, VS_W / 2 + 14, 30);
+    scene_birds(now);
     /* what the Usher says */
     int speaking;
     const char *say = usher_say(now, &speaking);
@@ -867,7 +989,9 @@ static void draw_room(uint32_t now)
         }
         line[li++] = *c; ++n;
     }
-    scene_crawler(now);
+    scene_pond(now);
+    scene_well(now);
+    scene_splats(now);
     header(now);
     vs_crt_state.shake = kick > 200 ? (int)(vs_gfx_rand() % 5u) - 2 : 0;
 }
@@ -1051,6 +1175,42 @@ static void draw_files(uint32_t now)
     footer(now, "K1 SLOT  K3/K4 NAME  SAVE: STORE");
 }
 
+/* BASS (SCL tap) and MIXER (ARP tap): eight faders, K1-K4 move the selected
+ * track's bank of four. */
+static void draw_faders(uint32_t now, int mix)
+{
+    struct vs_state *s = vs_state();
+    vs_gfx_text(CX0 + 4, 24, mix ? "MIXER" : "BASS", C_B4, 2);
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width(mix ? "LEVELS" : "LOW END", 1), 30, mix ? "LEVELS" : "LOW END", C_RED, 1);
+    int bank = ui.track & ~3;
+    for (int t = 0; t < VS_TRACKS; ++t) {
+        int x = CX0 + 4 + t * 26, inb = t >= bank && t < bank + 4;
+        int v = mix ? s->param[t][VS_LEVEL] : s->bass[t];
+        if (inb) vs_gfx_rect(x - 2, 46, 25, 160, C_V2);
+        vs_gfx_text(x, 50, vs_track_name(t), t == ui.track ? C_FLASH : (inb ? C_B3 : C_V7), 1);
+        const int top = 64, h = 112;
+        vs_gfx_rect(x + 7, top, 4, h, C_BLACK);
+        int f = v * h / 127;
+        if (f) vs_gfx_rect(x + 8, top + h - f, 2, f, mix ? C_B2 : C_RED);
+        vs_gfx_rect(x + 2, top + h - f - 2, 14, 4, inb ? C_B4 : C_V7);   /* cap */
+        if (mix) {                                                   /* live meter */
+            int a = (int)vs_track_activity(t) * h / 255;
+            if (a) vs_gfx_rect(x + 19, top + h - a, 2, a, a > h * 3 / 4 ? C_RED : C_V8);
+        }
+        char b[8];
+        if (mix) vs_param_format((unsigned)t, VS_LEVEL, b);
+        else {   /* low-shelf gain 1 + v^2/5376, shown in whole dB */
+            static const uint16_t db[13] = { 100, 112, 126, 141, 158, 178, 200, 224, 251, 282, 316, 355, 398 };
+            int g = 100 + v * v * 100 / 5376, d = 0;
+            while (d < 12 && g >= (db[d] + db[d + 1]) / 2) ++d;
+            b[0] = '+'; sint(b + 1, d, 1);
+        }
+        vs_gfx_text_center(x + 9, 182, b, inb ? C_B4 : C_V7, 1);
+        if (inb) { char k[3] = { 'K', (char)('1' + t - bank), 0 }; vs_gfx_text_center(x + 9, 195, k, C_V8, 1); }
+    }
+    footer(now, mix ? "K1-K4 LEVEL  TRACK: BANK" : "K1-K4 BASS  TRACK: BANK");
+}
+
 static void draw_glo(uint32_t now)
 {
     struct vs_state *s = vs_state();
@@ -1156,6 +1316,8 @@ void vs_ui_draw(uint32_t now)
     case VIEW_SOUND: draw_sound(now); break;
     case VIEW_FX: draw_fx(now); break;
     case VIEW_FILE: draw_files(now); break;
+    case VIEW_BASS: draw_faders(now, 0); break;
+    case VIEW_MIX: draw_faders(now, 1); break;
     case VIEW_USHER: draw_room(now); return;
     default: draw_glo(now); break;
     }
@@ -1173,6 +1335,8 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_GLO] = ui.view == VIEW_GLO;
     out[VS_B_SAVE] = ui.view == VIEW_FILE;
     out[VS_B_HOME] = ui.view == VIEW_USHER;
+    out[VS_B_SCL] = ui.view == VIEW_BASS;
+    out[VS_B_ARP] = ui.view == VIEW_MIX;
     struct vs_pattern *p = pat();
     unsigned pos = vs_track_position((unsigned)ui.track);
     for (int i = 0; i < 16; ++i) {
