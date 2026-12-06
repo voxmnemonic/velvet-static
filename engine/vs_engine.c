@@ -73,7 +73,7 @@ static const char *const div_text[12] = {
     "1/32", "1/16T", "1/16", "1/8T", "1/16D", "1/8", "1/4T", "1/8D", "1/4", "1/2T", "1/4D", "1/2"
 };
 static const char *const track_names[VS_TRACKS] = {
-    "KICK", "SNAR", "CLNG", "HATC", "HATO", "TOM", "CYMB", "STMP"
+    "KICK", "SNAR", "BASS", "HATC", "HATO", "TOM", "PLCK", "STMP"
 };
 static const char *const param_names[VS_NPARAM] = {
     "TUNE", "DECAY", "P.AMT", "P.DEC",
@@ -128,7 +128,7 @@ struct vs_voice {
     int32_t gain;                                                  /* Q24 */
     uint32_t drive_boost, pitch_mul;                               /* Q16 */
     int crush_n, gate_left, hold_left;
-    int ratchet_left, ratchet_every, ratchet_count, ratchet_vel;
+    int ratchet_left, ratchet_every, ratchet_count, ratchet_vel, note;
 };
 
 static struct vs_state st;
@@ -278,11 +278,20 @@ static void dirt_setup(struct vs_dirt *d, int drive, int type, int shape, int bi
 /* ------------------------------------------------------------------ */
 /* Parameter mapping (panel task, integers only)                       */
 /* ------------------------------------------------------------------ */
+/* TUNE: semitones from E0 (20.6 Hz), 0..84; step notes: a minor scale above it */
+static const uint16_t semi_q15[12] = { 32768, 34716, 36781, 38968, 41285, 43740, 46341, 49097, 52016, 55109, 58386, 61858 };
+static const uint8_t scale_semis[16] = { 0, 2, 3, 5, 7, 8, 10, 12, 14, 15, 17, 19, 20, 22, 24, 26 };
+static const uint32_t note_q16[16] VS_AUDIO_DATA = {
+    65536, 73562, 77936, 87480, 98193, 104032, 116772, 131072,
+    147123, 155872, 174960, 196386, 208064, 233544, 262144, 294247 };
+static int tune_semi(int v) { return (v * 84 + 63) / 127; }
+
 static void recompute_track(unsigned t)
 {
     const uint8_t *p = st.param[t];
     struct vs_coef *c = &coef[t];
-    c->freq_inc = tab_freq_inc[p[VS_TUNE]];
+    {   int sm = tune_semi(p[VS_TUNE]);
+        c->freq_inc = (uint32_t)(((uint64_t)(2006434u << (sm / 12)) * semi_q15[sm % 12]) >> 15);   }
     c->amul = tab_dec_d_q30[p[VS_DECAY]];
     c->pamt_q16 = tab_pamt_q16[p[VS_PAMT]];
     c->pmul = tab_dec_p_q30[p[VS_PDEC]];
@@ -370,11 +379,11 @@ static const uint8_t default_kit[VS_TRACKS][VS_NPARAM] = {
     /* TUN DEC PAM PDE  HLD SUB SNP RES  RAT IDX FMD FDB  NZ  NZT NZD NZC  CLK PUN ACC VAR  DRV TYP SHP BIA  BIT RTE TON MIX  CHO DLY VRB DUK  LVL PAN CHK GAT */
     {  20,  90,  72,  72,   14,  75,  60,  25,   20,  22,  50,  10,    5,   0,  20,  64,   70,  80,  64,   0,   62,  10,  40,  64,    0,   0,  95, 127,    0,   0,   6,   0,  118,  64,   0,   0 }, /* KICK */
     {  60,  59,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  71,  85,   50,  50,  64,   0,   70,  90,  40,  80,    0,   0, 110, 127,    0,  20,  75,  40,   95,  64,   0,   0 }, /* SNAR */
-    {  75,  73,   5,  45,    0,   0,   0,  40,   74,  85,  69,  50,   10, 110,  30,  90,   45,  45,  64,   0,   35,  50,  30,  64,   20,  10,  95, 127,   40,  50,  40,  50,   80,  40,   0,   0 }, /* CLNG */
+    {  20,  88,   4,  30,    6,  70,   0,  70,   20,  60,  70,  40,    0,   0,  20,  64,   20,  40,  70,   0,   55,  10,  30,  70,    0,   0,  60, 127,    0,   0,   5,  70,   96,  64,   0,   0 }, /* BASS: FM bass */
     { 100,  35,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  35, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,   0,  10,  30,   64,  80,  40,   0 }, /* HATC */
     { 100,  67,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  69, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,  10,  20,  30,   62,  84,  40,   0 }, /* HATO */
     {  36,  86,  50,  62,    0,  35,  55,  25,   20,  40,  59,  20,   15,   0,  40,  50,   40,  40,  64,   0,   70,  30,  30,  64,    0,   0,  85, 127,   30,  20,  45,  30,   92,  50,   0,   0 }, /* TOM */
-    {  95, 101,   0,  10,    0,   0,   0,   0,  116,  90,  90,  70,  100,  64, 100, 122,   25,  10,  70,  20,   25,  10,  30,  64,    0,   0, 122, 127,   30,  15,  45,  30,   72,  96,   0,   0 }, /* CYMB */
+    {  56,  72,   0,  10,    0,   0,   0,  30,   68,  55,  55,  10,    0,   0,  20,  64,   10,  10,  60,   0,   20,  10,   0,  64,    0,   0, 100, 127,   70,  60,  50,  30,   78,  84,   0,   0 }, /* PLCK: glass pluck */
     {  35,  55,  50,  50,    0,  20,  70,  30,    4,  50,  30, 100,  110,   0,  59,  30,  100, 100,  64,   0,   90,  70,  90,  64,   60,  30,  80, 127,    0,  10,  80,  20,   85,  64,   0,  40 }, /* STMP */
 };
 static const uint8_t default_master[VS_NMPARAM] = {
@@ -390,6 +399,8 @@ static const uint8_t default_master[VS_NMPARAM] = {
 #define ACC (VS_STEP_ON | VS_STEP_ACCENT)
 #define R2  (VS_STEP_ON | (1u << 2))
 #define R3  (VS_STEP_ON | (2u << 2))
+#define N(d)  (VS_STEP_ON | (d) << 4)                    /* note: minor-scale degree */
+#define NA(d) (VS_STEP_ON | VS_STEP_ACCENT | (d) << 4)
 
 static void set_steps(struct vs_pattern *p, unsigned t, unsigned len, const uint8_t *s, unsigned n)
 {
@@ -406,8 +417,9 @@ static void load_demo(void)
         }
     }
     /* Pattern 1, EBM drive: four-on-the-floor kick with a pickup, snare
-     * layered with a noise blast, driving offbeat hats, tom stabs, and a
-     * 12-step clang that drifts against the bar. */
+     * layered with a noise blast, driving offbeat hats, tom stabs, a rolling
+     * F-minor bass between the kicks, and a 12-step pluck arp drifting
+     * against the bar. */
     struct vs_pattern *p = &st.pattern[0];
     static const uint8_t kick[16] = { ACC,0,0,0, ON,0,0,0, ACC,0,0,0, ON,0,0,ON };
     static const uint8_t snar[16] = { 0,0,0,0, ACC,0,0,0, 0,0,0,0, ACC,0,0,0 };
@@ -415,15 +427,15 @@ static void load_demo(void)
     static const uint8_t hatc[16] = { 0,ON,0,ON, 0,ON,0,ON, 0,ON,0,ON, 0,ON,0,R2 };
     static const uint8_t hato[16] = { 0,0,ON,0, 0,0,ACC,0, 0,0,ON,0, 0,0,ACC,0 };
     static const uint8_t tom[16]  = { 0,0,0,0, 0,0,0,ON, 0,0,ON,ACC, 0,0,0,0 };
-    static const uint8_t clng[12] = { 0,0,0,ON, 0,0,0,ACC, 0,0,ON,0 };
-    uint8_t cymb[32] = {0}; cymb[0] = ACC;
+    static const uint8_t bass[16] = { 0,N(0),N(0),N(0), 0,N(0),N(0),NA(7), 0,N(0),N(0),N(0), 0,N(5),N(4),N(2) };
+    static const uint8_t plck[12] = { NA(7),0,N(9),0, N(11),0,N(9),0, N(14),0,N(11),N(9) };
     set_steps(p, 0, 16, kick, 16);
     set_steps(p, 1, 16, snar, 16);
-    set_steps(p, 2, 12, clng, 12);
+    set_steps(p, 2, 16, bass, 16);
     set_steps(p, 3, 16, hatc, 16);
     set_steps(p, 4, 16, hato, 16);
     set_steps(p, 5, 16, tom, 16);
-    set_steps(p, 6, 32, cymb, 32);
+    set_steps(p, 6, 12, plck, 12);
     set_steps(p, 7, 16, stmp, 16);
 
     /* Pattern 2, tribal blowout: syncopated kick against pounding tom rolls. */
@@ -434,15 +446,15 @@ static void load_demo(void)
     static const uint8_t stmp2[16] = { 0,0,0,0, ON,0,0,0, 0,0,0,0, ACC,0,R2,0 };
     static const uint8_t hatc2[16] = { ON,ACC,ON,ACC, ON,ACC,ON,R2, ON,ACC,ON,ACC, ON,ACC,ON,R3 };
     static const uint8_t hato2[16] = { 0,0,ON,0, 0,0,0,0, 0,0,ON,0, 0,0,0,0 };
-    static const uint8_t clng2[16] = { 0,0,0,0, 0,0,ON,0, 0,0,0,0, 0,0,ACC,0 };
-    uint8_t cymb2[32] = {0}; cymb2[0] = ACC; cymb2[16] = ON;
+    static const uint8_t bass2[16] = { NA(0),0,0,N(0), 0,0,N(5),0, 0,N(0),0,0, NA(3),0,N(4),0 };
+    static const uint8_t plck2[16] = { 0,0,N(7),0, 0,0,0,N(10), 0,0,N(9),0, 0,0,0,NA(6) };
     set_steps(q, 0, 16, kick2, 16);
     set_steps(q, 1, 16, snar2, 16);
-    set_steps(q, 2, 16, clng2, 16);
+    set_steps(q, 2, 16, bass2, 16);
     set_steps(q, 3, 16, hatc2, 16);
     set_steps(q, 4, 16, hato2, 16);
     set_steps(q, 5, 16, tom2, 16);
-    set_steps(q, 6, 32, cymb2, 32);
+    set_steps(q, 6, 16, plck2, 16);
     set_steps(q, 7, 16, stmp2, 16);
 
     /* Pattern 3, boom: half time, room for the kick to ring. */
@@ -452,12 +464,15 @@ static void load_demo(void)
     static const uint8_t stmp3[16] = { 0,0,0,0, 0,0,0,0, ACC,0,0,0, 0,0,0,0 };
     static const uint8_t hatc3[16] = { 0,0,0,0, ON,0,0,0, 0,0,0,0, ON,0,0,0 };
     static const uint8_t tom3[16]  = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,R3,0 };
-    uint8_t cymb3[32] = {0}; cymb3[0] = ACC;
+    static const uint8_t bass3[16] = { NA(0),0,0,0, 0,0,0,0, 0,0,N(0),0, 0,0,N(6),N(5) };
+    uint8_t plck3[32] = {0};
+    plck3[0] = NA(14); plck3[6] = N(13); plck3[12] = N(11); plck3[20] = N(9); plck3[26] = N(11);
     set_steps(r, 0, 16, kick3, 16);
     set_steps(r, 1, 16, snar3, 16);
     set_steps(r, 3, 16, hatc3, 16);
     set_steps(r, 5, 16, tom3, 16);
-    set_steps(r, 6, 32, cymb3, 32);
+    set_steps(r, 2, 16, bass3, 16);
+    set_steps(r, 6, 32, plck3, 32);
     set_steps(r, 7, 16, stmp3, 16);
 }
 
@@ -535,7 +550,7 @@ void vs_mparam_set(unsigned p, int v)
     recompute_master();
 }
 
-static void ring_push(struct vs_ring *r, unsigned t, unsigned v)
+static void ring_push(struct vs_ring *r, unsigned t, unsigned v)   /* t: track | note << 3 */
 {
     uint8_t h = r->head, next = (uint8_t)((h + 1) & 63);
     if (next == r->tail) return;              /* full: drop */
@@ -545,6 +560,16 @@ static void ring_push(struct vs_ring *r, unsigned t, unsigned v)
 }
 
 void vs_trigger(unsigned t, unsigned v) { if (t < VS_TRACKS) ring_push(&ring_ui, t, v ? v : 1); }
+void vs_trigger_note(unsigned t, unsigned v, unsigned note) { if (t < VS_TRACKS) ring_push(&ring_ui, t | (note & 15u) << 3, v ? v : 1); }
+void vs_note_name(unsigned t, unsigned note, char out[5])
+{
+    static const char nm[] = "C C#D D#E F F#G G#A A#B ";
+    int c = tune_semi(t < VS_TRACKS ? st.param[t][VS_TUNE] : 0) + scale_semis[note & 15u] + 4;
+    int k = 0;
+    out[k++] = nm[(c % 12) * 2];
+    if (nm[(c % 12) * 2 + 1] != ' ') out[k++] = '#';
+    out[k++] = (char)('0' + c / 12); out[k] = 0;
+}
 void vs_trigger_midi(unsigned t, unsigned v) { if (t < VS_TRACKS) ring_push(&ring_midi, t, v ? v : 1); }
 void vs_transport(int run) { run_request = run ? 1 : 0; }
 int vs_running(void) { return running; }
@@ -594,7 +619,7 @@ VS_INLINE int32_t white(void)                       /* Q24, -1..1 */
 
 #define FADE_Q30 K_Q30(0.995)
 
-VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step)
+VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned note)
 {
     struct vs_voice *v = &voice[t];
     const struct vs_coef *c = &coef[t];
@@ -608,10 +633,11 @@ VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step)
     v->gate_left = c->gate;
     v->hold_left = c->hold;
     v->sub_ph = 0;
-    v->pitch_mul = 65536u;
+    v->note = (int)(note & 15u);
+    v->pitch_mul = note_q16[note & 15u];
     if (c->vary > 0) {
         int32_t r1 = white(), r2 = white();
-        v->pitch_mul = (uint32_t)(65536 + (MULQ(c->vary, MULQ(r1, K_Q24(0.12), 24), 24) >> 8));
+        v->pitch_mul = (uint32_t)(((uint64_t)v->pitch_mul * (uint32_t)(65536 + (MULQ(c->vary, MULQ(r1, K_Q24(0.12), 24), 24) >> 8))) >> 16);
         v->gain = MULQ(v->gain, Q24 - MULQ(c->vary, MULQ(iabs(r2), K_Q24(0.35), 24), 24), 24);
     }
     if (c->choke) {
@@ -642,7 +668,7 @@ VS_INLINE void step_tick(void)
         unsigned vel = acc ? 127 : 96;
         int n = (int)((s >> 2) & 3u) + 1;
         if ((perf & VS_PERF_FILL) && n < 4) n = n * 2 > 4 ? 4 : n * 2;
-        voice_trigger(t, vel, acc);
+        voice_trigger(t, vel, acc, s >> 4);
         struct vs_voice *v = &voice[t];
         if (n > 1) {
             v->ratchet_left = n - 1;
@@ -679,8 +705,8 @@ VS_INLINE void drain_ring(struct vs_ring *r)
     if (r->tail != r->head && stop_fading) silence_all();   /* a pad hit ends the fade */
     while (r->tail != r->head) {
         uint8_t i = r->tail;
-        unsigned t = r->track[i], vel = r->vel[i];
-        voice_trigger(t, vel, vel >= 120);
+        unsigned t = r->track[i] & 7u, vel = r->vel[i];
+        voice_trigger(t, vel, vel >= 120, r->track[i] >> 3);
         voice[t].ratchet_left = 0;
         r->tail = (uint8_t)((i + 1) & 63);
     }
@@ -745,7 +771,7 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             struct vs_voice *v = &voice[t];
             const struct vs_coef *c = &coef[t];
             if (v->ratchet_left > 0 && --v->ratchet_count <= 0) {
-                voice_trigger(t, (unsigned)v->ratchet_vel, 0);
+                voice_trigger(t, (unsigned)v->ratchet_vel, 0, (unsigned)v->note);
                 --v->ratchet_left; v->ratchet_count = v->ratchet_every;
             }
             if (v->amp < ENV_FLOOR && v->nz_env < ENV_FLOOR && iabs(v->click) < CLICK_FLOOR) {
@@ -973,16 +999,6 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 /* ------------------------------------------------------------------ */
 /* Text                                                                */
 /* ------------------------------------------------------------------ */
-static const uint16_t disp_tune_hz[128] = {
-    20, 21, 22, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35,
-    37, 38, 40, 41, 43, 45, 46, 48, 50, 52, 54, 56, 58, 61, 63, 65,
-    68, 71, 73, 76, 79, 82, 85, 89, 92, 96, 100, 103, 107, 112, 116, 120,
-    125, 130, 135, 140, 146, 152, 157, 164, 170, 177, 183, 191, 198, 206, 214, 222,
-    231, 240, 249, 259, 269, 279, 290, 301, 313, 325, 338, 351, 365, 379, 394, 409,
-    425, 442, 459, 477, 495, 514, 535, 555, 577, 599, 623, 647, 672, 698, 726, 754,
-    783, 814, 845, 878, 913, 948, 985, 1023, 1063, 1105, 1148, 1192, 1239, 1287, 1337, 1389,
-    1443, 1500, 1558, 1619, 1682, 1747, 1815, 1886, 1959, 2036, 2115, 2197, 2283, 2372, 2464, 2560
-};
 static const uint16_t disp_pdec_ms[128] = {
     1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5,
@@ -1047,7 +1063,7 @@ void vs_param_format(unsigned t, unsigned p, char out[8])
 {
     int v = st.param[t][p];
     switch (p) {
-    case VS_TUNE: put_suffix(out, disp_tune_hz[v], "HZ"); break;
+    case VS_TUNE: vs_note_name(t, 0, out); break;
     case VS_PDEC: put_ms(out, disp_pdec_ms[v]); break;
     case VS_HOLD: if (!v) put_str(out, "OFF"); else put_ms(out, 5 + v * v * 2000 / 16129); break;
     case VS_FMDEC: case VS_NZDEC: case VS_DECAY: put_ms(out, disp_decay_ms[v]); break;

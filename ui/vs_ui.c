@@ -27,7 +27,7 @@ static const char *const usher_lines[] = {
     "SOMETHING IN THE\nREVERB IS LISTENING.",
     "THE FEEDBACK IS HUNGRY.\nDO NOT FEED IT.",
     "VELVET HIDES\nTHE WIRING.",
-    "THE CYMBAL ALREADY\nKNOWS HOW THIS ENDS.",
+    "THE BASS ALREADY\nKNOWS HOW THIS ENDS.",
     "TURN IT UP UNTIL\nTHE ROOM ANSWERS.",
     "SWING IS A RUMOR THE\nGRID TELLS ABOUT\nITSELF.",
     "EVERY REST IS A HIT\nWAITING ITS TURN.",
@@ -62,6 +62,11 @@ static struct {
     struct { int16_t x, y; uint32_t born; } splat[5]; uint8_t splat_next;
     /* SCL / ARP: a tap opens BASS / MIXER, held with a step key they edit */
     uint32_t scl_at, arp_at; uint8_t scl_used, arp_used;
+    /* a held step key: K1-K4 set its note; released untouched, an on step turns off */
+    int hold_key, hold_step, hold_track; uint8_t hold_was_on, hold_edit;
+    /* LFO held on its own: Possession. The kit is kept here and put back on release. */
+    uint32_t lfo_at, poss_next; uint8_t lfo_used, possessed;
+    uint8_t bak_p[VS_TRACKS * VS_NPARAM], bak_m[VS_NMPARAM];
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -94,7 +99,7 @@ void vs_ui_notice(const char *text, uint32_t now, uint32_t ms)
 
 void vs_ui_init(const struct vs_ui_hooks *hooks)
 {
-    ui.confirm_key = -1;
+    ui.confirm_key = -1; ui.hold_key = -1;
     ui.view = VIEW_BOOT;
     ui.track = 0;
     if (hooks) ui.hooks = *hooks;
@@ -172,6 +177,7 @@ static void step_press(int i, uint32_t held, uint32_t now)
     if (s >= track_len(t)) { vs_ui_notice("PAST TRACK LENGTH", now, 900); return; }
     uint8_t v = p->steps[t][s];
     if (held & (1u << VS_B_LFO)) {            /* LFO + key: accent */
+        ui.lfo_used = 1;
         v = (uint8_t)((v & VS_STEP_ACCENT) ? (v & ~VS_STEP_ACCENT) : (v | VS_STEP_ACCENT | VS_STEP_ON));
     } else if (held & (1u << VS_B_ARP)) {     /* ARP + key: ratchet 1..4 */
         ui.arp_used = 1;
@@ -179,10 +185,53 @@ static void step_press(int i, uint32_t held, uint32_t now)
         v = (uint8_t)((v & ~VS_STEP_RATCHET) | VS_STEP_ON | ((r & 3u) << 2));
         char b[16]; scopy(b, "RATCHET X", sizeof b); char n[3]; sint(n, (int)(r & 3u) + 1, 1); scat(b, n, sizeof b);
         vs_ui_notice(b, now, 700);
-    } else {
-        v = (v & VS_STEP_ON) ? 0 : VS_STEP_ON;
+    } else {                                  /* plain: on now; off on release unless a note was set */
+        ui.hold_key = i; ui.hold_step = s; ui.hold_track = t;
+        ui.hold_was_on = (uint8_t)(v & VS_STEP_ON); ui.hold_edit = 0;
+        v = (uint8_t)(v | VS_STEP_ON);
     }
     p->steps[t][s] = v;
+}
+
+/* ---------------- Possession (LFO held alone) ---------------- */
+static void possess(int on, uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    uint8_t *kp = &s->param[0][0];
+    if (on && !ui.possessed) {
+        for (int i = 0; i < VS_TRACKS * VS_NPARAM; ++i) ui.bak_p[i] = kp[i];
+        for (int i = 0; i < VS_NMPARAM; ++i) ui.bak_m[i] = s->mparam[i];
+        ui.poss_next = now;
+    } else if (!on && ui.possessed) {                     /* exactly as it was */
+        for (int i = 0; i < VS_TRACKS * VS_NPARAM; ++i) kp[i] = ui.bak_p[i];
+        for (int i = 0; i < VS_NMPARAM; ++i) s->mparam[i] = ui.bak_m[i];
+        vs_engine_apply_all();
+    }
+    ui.possessed = (uint8_t)on;
+}
+
+/* Once a beat: new dirt for every track, crushed bits here and there, the
+ * delay running away, the reverb swelling. */
+static void possess_beat(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    for (int t = 0; t < VS_TRACKS; ++t) {
+        uint8_t *p = s->param[t];
+        uint32_t r = vs_gfx_rand();
+        p[VS_DTYPE] = (uint8_t)((r % 6u) * 22u + 11u);
+        p[VS_DRIVE] = (uint8_t)(80u + (r >> 4) % 48u);
+        p[VS_BITS] = (uint8_t)((r >> 10 & 3u) ? 0u : 40u + (r >> 12) % 60u);
+        p[VS_RATE] = (uint8_t)((r >> 18 & 3u) ? 0u : (r >> 20) % 50u);
+        if (r >> 27 & 1u) p[VS_DLY] = 100;
+        p[VS_VRB] = (uint8_t)(60u + (r >> 28) * 4u);
+    }
+    uint8_t *m = s->mparam;
+    uint32_t r = vs_gfx_rand();
+    m[VS_M_DLFDBK] = 127; m[VS_M_DLDIRT] = 110; m[VS_M_DLTIME] = (uint8_t)((r % 12u) * 11u + 5u);
+    m[VS_M_RVSIZE] = 127; m[VS_M_RVRET] = 120; m[VS_M_RVGATE] = 0;
+    m[VS_M_CHDEPTH] = 127; m[VS_M_CHRATE] = (uint8_t)((r >> 8) % 128u);
+    vs_engine_apply_all();
+    vs_ui_notice("POSSESSED", now, 700);
 }
 
 /* ---------------- FILES page ---------------- */
@@ -228,6 +277,7 @@ static void file_action(int act, uint32_t now)
     struct vs_state *s = vs_state();
     int slot = ui.file_cur;
     char b[32];
+    possess(0, now);
     if (act == 0) {
         if (!ui.slot_used[slot]) { vs_ui_notice("EMPTY SLOT", now, 1000); return; }
         int r = ui.hooks.slot_load ? ui.hooks.slot_load((unsigned)slot) : -1;
@@ -313,7 +363,21 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
             vs_ui_notice(b, now, 1100);
         } else if (ui.step_page < 3) ++ui.step_page;
     }
+    /* LFO alone: after a moment, Possession for as long as it is held */
+    if (press & (1u << VS_B_LFO)) { ui.lfo_at = now; ui.lfo_used = 0; }
+    if (held & (1u << VS_B_LFO)) {
+        if (!ui.lfo_used && !ui.possessed && now - ui.lfo_at >= 220u) possess(1, now);
+    } else possess(0, now);
+    if (ui.possessed && (int32_t)(now - ui.poss_next) >= 0) {
+        possess_beat(now);
+        ui.poss_next = now + 60000u / st->mparam[VS_M_TEMPO];
+    }
+    if (ui.hold_key >= 0 && !(in->keys >> white_keys[ui.hold_key] & 1u)) {
+        if (ui.hold_was_on && !ui.hold_edit) pat()->steps[ui.hold_track][ui.hold_step] &= VS_STEP_NOTE;
+        ui.hold_key = -1;
+    }
     if (press & (1u << VS_B_SAVE)) {
+        possess(0, now);
         if (ui.view == VIEW_FILE) file_action(1, now);            /* SAVE again = save slot */
         else {
             ui.view = VIEW_FILE;
@@ -332,6 +396,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         ui.track = b;
         if (ui.live) {
             int acc = (held & (1u << VS_B_LFO)) != 0;
+            if (acc) ui.lfo_used = 1;
             vs_trigger((unsigned)b, acc ? 127 : 100);
             if (vs_running()) vs_record_hit((unsigned)b, (unsigned)acc);
         }
@@ -340,7 +405,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (in->keys >> black_keys[8] & 1u) perf |= VS_PERF_FILL;
     if (in->keys >> black_keys[9] & 1u) perf |= VS_PERF_STUTTER;
     if (in->keys >> black_keys[10] & 1u) perf |= VS_PERF_BLAST;
-    vs_perf(perf);
+    vs_perf(perf | (ui.possessed ? VS_PERF_BLAST : 0u));
     if (perf == 7u && ui.perf != 7u) ui.seam_until = now + 2500u;   /* easter egg */
     ui.perf = perf;
 
@@ -372,6 +437,21 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         else if (ui.view == VIEW_FX) ui.fx_page = (ui.fx_page + d + N_FX) % N_FX;
         else { ui.step_page += d; if (ui.step_page < 0) ui.step_page = 0; if (ui.step_page > 3) ui.step_page = 3; }
     }
+    if (ui.hold_key >= 0) {                       /* K1-K4 on a held step: its note */
+        int d = in->enc[2] + in->enc[3] + in->enc[4] + in->enc[5];
+        if (d) {
+            uint8_t *sp = &pat()->steps[ui.hold_track][ui.hold_step];
+            int n = (*sp >> 4) + (d > 0 ? 1 : -1);
+            if (n < 0) n = 0;
+            if (n > 15) n = 15;
+            *sp = (uint8_t)((*sp & 0x0fu) | VS_STEP_ON | (unsigned)n << 4);
+            ui.hold_edit = 1;
+            char b[16], nm[5]; vs_note_name((unsigned)ui.hold_track, (unsigned)n, nm);
+            scopy(b, "NOTE ", sizeof b); scat(b, nm, sizeof b);
+            vs_ui_notice(b, now, 900);
+            if (!vs_running()) vs_trigger_note((unsigned)ui.hold_track, 100, (unsigned)n);
+        }
+    } else
     for (int k = 0; k < 4; ++k) {
         int d = in->enc[2 + k];
         if (!d) continue;
@@ -573,7 +653,7 @@ static void usher_portrait(int x0, int y0, uint32_t now, int turned, int asleep,
     if (asleep || blink) {
         vs_gfx_hline(cx - 6, ey + 1, 3, C_V5); vs_gfx_hline(cx + 3, ey + 1, 3, C_V5);
     } else {
-        uint8_t eye = kick > 190 ? C_FLASH : (kick > 90 ? C_RED : C_V8);
+        uint8_t eye = kick > 190 || ui.possessed ? C_FLASH : (kick > 90 ? C_RED : C_V8);
         if (kick > 190) { vs_gfx_rect(cx - 7, ey - 1, 5, 4, C_V10); vs_gfx_rect(cx + 2, ey - 1, 5, 4, C_V10); }
         vs_gfx_rect(cx - 6, ey, 3, 2, eye); vs_gfx_rect(cx + 3, ey, 3, 2, eye);
     }
@@ -596,6 +676,7 @@ static const char *usher_say(uint32_t now, int *speaking)
     struct vs_state *s = vs_state();
     *speaking = 1;
     if ((int32_t)(ui.seam_until - now) > 0) return "YOU FOUND THE SEAM.";
+    if (ui.possessed) return "SOMETHING ELSE\nIS PLAYING NOW.";
     if (ui.perf & VS_PERF_BLAST) return "YES.\nLOUDER.";
     if (ui.perf & VS_PERF_STUTTER) return "AGAIN. AGAIN.\nAGAIN. AGAIN.";
     if (ui.perf & VS_PERF_FILL) return "EVERYTHING\nAT ONCE.";
@@ -708,7 +789,7 @@ static const uint8_t fire_color[16] = {
  * Full-screen scene, all reacting to the music:
  *   kick  -> floor flames rise, the Usher's eyes flare, the picture shakes
  *   snare -> the bulb stutters, the man in the pond throws dirt at you
- *   hats  -> the blue birds flap harder, cables swinging
+ *   hats  -> the blue birds flap harder
  *   and a man climbs out of the well now and then to say one word
  * Every figure here is original to Velvet Static. */
 static void scene_flames(uint32_t now)
@@ -794,8 +875,7 @@ static void scene_usher(uint32_t now, int cx, int top)
     vs_gfx_rect(cx - 12, ey, 6, 4, eye); vs_gfx_rect(cx + 6, ey, 6, 4, eye);
 }
 
-/* Blue birds, each carrying a length of cable with a plug swinging under it.
- * They flap harder with the hats. */
+/* Blue birds crossing the room. They flap harder with the hats. */
 static void scene_birds(uint32_t now)
 {
     int hats = (int)(vs_track_activity(3) > vs_track_activity(4) ? vs_track_activity(3) : vs_track_activity(4));
@@ -814,13 +894,6 @@ static void scene_birds(uint32_t now)
         vs_gfx_pixel(x + dir * 4, y - 2, C_RED);                  /* eye */
         vs_gfx_pixel(x + dir * 6, y - 1, C_S3);                   /* beak */
         vs_gfx_pixel(x - dir * 5, y, C_TEAR3);                    /* tail */
-        /* cable from the feet, trailing and swinging */
-        int sw = vs_gfx_isin((int)(now / 5u) + i * 50) * 4 / 127;
-        int x1 = x - dir * 3 + sw / 2, y1 = y + 8, x2 = x - dir * 6 + sw, y2 = y + 16;
-        vs_gfx_line(x, y + 2, x1, y1, C_S3);
-        vs_gfx_line(x1, y1, x2, y2, C_S3);
-        vs_gfx_rect(x2 - 1, y2, 4, 4, C_S4);                      /* plug */
-        vs_gfx_pixel(x2, y2 + 4, C_B3); vs_gfx_pixel(x2 + 2, y2 + 4, C_B3);
     }
 }
 
@@ -1034,6 +1107,7 @@ static void draw_seq(uint32_t now)
                 vs_gfx_rect(x, y, cw - 2, rh - 4, c);
                 int r = (int)((v >> 2) & 3u);
                 for (int k = 0; k < r; ++k) vs_gfx_hline(x + 2, y + 2 + k * 2, cw - 6, C_BLACK);
+                if (v >> 4) vs_gfx_rect(x + cw - 4, y + 8 - (v >> 5), 2, 1 + (v >> 5), C_BLACK);   /* note height */
             } else {
                 vs_gfx_frame(x, y, cw - 2, rh - 4, (i & 3) == 0 ? C_V5 : C_V3);
                 if (head) vs_gfx_rect(x + 1, y + 1, cw - 4, rh - 6, C_V7);
@@ -1318,10 +1392,14 @@ void vs_ui_draw(uint32_t now)
     case VIEW_FILE: draw_files(now); break;
     case VIEW_BASS: draw_faders(now, 0); break;
     case VIEW_MIX: draw_faders(now, 1); break;
-    case VIEW_USHER: draw_room(now); return;
+    case VIEW_USHER: draw_room(now); break;
     default: draw_glo(now); break;
     }
-    tear(24, 190);
+    if (ui.view != VIEW_USHER) tear(24, 190);
+    if (ui.possessed) {
+        vs_crt_state.shake = (int)(vs_gfx_rand() % 7u) - 3;
+        if ((vs_gfx_rand() & 7u) == 0) vs_crt_state.invert ^= 1;
+    }
 }
 
 void vs_ui_leds(uint8_t out[41])
@@ -1337,6 +1415,7 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_HOME] = ui.view == VIEW_USHER;
     out[VS_B_SCL] = ui.view == VIEW_BASS;
     out[VS_B_ARP] = ui.view == VIEW_MIX;
+    out[VS_B_LFO] = ui.possessed && (ui.frame & 2u);
     struct vs_pattern *p = pat();
     unsigned pos = vs_track_position((unsigned)ui.track);
     for (int i = 0; i < 16; ++i) {

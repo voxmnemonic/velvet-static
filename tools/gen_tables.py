@@ -27,8 +27,6 @@ def arr(name, ctype, vals, audio=False, per_line=12):
 
 t = []
 # ---- per-parameter mappings (control context) ----
-t.append(arr("tab_freq_inc", "uint32_t",
-             [round(20 * 2 ** (norm(v) * 7) / SR * 2 ** 32) for v in range(128)]))
 t.append(arr("tab_pamt_q16", "uint32_t", [round((2 ** (norm(v) * 6) - 1) * 65536) for v in range(128)]))
 t.append(arr("tab_dec_p_q30", "uint32_t", [round(decay_mul(secs(v, 1, 9)) * Q30) for v in range(128)]))
 t.append(arr("tab_dec_d_q30", "uint32_t", [round(decay_mul(secs(v, 2, 11)) * Q30) for v in range(128)]))

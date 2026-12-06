@@ -58,6 +58,7 @@ enum vs_noise { VS_N_WHITE, VS_N_METAL, VS_N_RING, VS_NNOISE };
 #define VS_STEP_ON      0x01u
 #define VS_STEP_ACCENT  0x02u
 #define VS_STEP_RATCHET 0x0cu   /* (flags>>2)&3 -> 1..4 hits */
+#define VS_STEP_NOTE    0xf0u   /* flags>>4: scale degree 0..15 above TUNE (minor) */
 
 struct vs_pattern {
     uint8_t steps[VS_TRACKS][VS_MAX_STEPS];
@@ -95,6 +96,8 @@ void vs_bass_set(unsigned track, int value);   /* 0..127: 0 = flat, 127 = about 
 void vs_mparam_set(unsigned p, int value);
 void vs_trigger(unsigned track, unsigned velocity);   /* panel task, queued, 1..127 */
 void vs_trigger_midi(unsigned track, unsigned velocity); /* MIDI task, separate queue */
+void vs_trigger_note(unsigned track, unsigned velocity, unsigned note);  /* panel task, note 0..15 */
+void vs_note_name(unsigned track, unsigned note, char out[5]);   /* e.g. "F#3" for a step note */
 void vs_transport(int run);                        /* 1 start, 0 stop */
 int  vs_running(void);
 void vs_perf(unsigned mask);

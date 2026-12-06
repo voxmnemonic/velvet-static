@@ -34,17 +34,17 @@ then per-track dirt.
 |---|---|---|
 | KICK | 46 Hz swept body, soft-clipped hard | 16 |
 | SNAR | 1.41-ratio FM + bright noise, fuzz, gated reverb | 16 |
-| CLNG | inharmonic 3.5-ratio clang, folded, crushed | 12 |
+| BASS | FM bass: 1:1 FM with feedback and a sub, resonant low-pass, ducked under the kick; plays step notes | 16 |
 | HATC / HATO | 11.3-ratio metal + noise, rasp; choke group 1 | 16 |
 | TOM | swept tom, hard-clipped, into delay | 34 |
-| CYMB | 9.6-ratio FM over six-square metal noise, long bright tail | 32 |
+| PLCK | glass pluck: 3:1 FM with a fast index decay, chorus, delay and reverb; plays step notes | 12 |
 | STMP | noise stomp, rectified, crushed, big reverb | 32 |
 
-Pattern 1 is an EBM drive (four-on-the-floor booming kick, noise-layered snare, offbeat hats, a 12-step clang drifting against the bar), pattern 2 a tribal blowout (syncopated kick against pounding tom rolls), pattern 3 a half-time boom. Tempo 124.
+Pattern 1 is an EBM drive (four-on-the-floor booming kick, noise-layered snare, offbeat hats, a rolling F-minor bass between the kicks, a 12-step pluck arp drifting against the bar), pattern 2 a tribal blowout (syncopated kick against pounding tom rolls), pattern 3 a half-time boom. Tempo 124.
 
 Per-track pages (ENV button cycles them, or the PAGE encoder):
 
-- BODY: TUNE (20 Hz–2.5 kHz), DECAY, P.AMT (pitch sweep, octaves), P.DEC
+- BODY: TUNE (in semitones, E0–E7, shown as a note), DECAY, P.AMT (pitch sweep, octaves), P.DEC
 - SHAPE: HOLD (full level for up to 2 s before the decay, for long sustained kicks), SUB (sine an octave down), SNAP (sharper pitch drop), RES (resonance on the TONE filter)
 - FM: RATIO (16 ratios incl. inharmonic), INDEX, FM.DEC, FDBK
 - NOISE: NOISE, NZ.TYPE (WHITE, METAL six-square bank, RING-modulated), NZ.DEC, NZ.TONE (dark ↔ bright)
@@ -76,7 +76,7 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room trailing cables with plugs swinging under them, flapping harder with the hats. A man stands waist-deep in a mud pond and hurls clods of dirt at you on snare hits; they splat on the glass, run and fade. Now and then a man hauls himself out of the well, says "KATABASIS", and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
+- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. A man stands waist-deep in a mud pond and hurls clods of dirt at you on snare hits; they splat on the glass, run and fade. Now and then a man hauls himself out of the well, says "KATABASIS", and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
 - BASS (tap SCL): a low-end boost per track, flat to about +12 dB below 120 Hz. K1–K4 move four tracks at a time, the bank of the selected track (pick the other four with a track key). Tap SCL again for the grid.
 - MIXER (tap ARP): a level fader and live meter per track, K1–K4 as on BASS.
 - Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
@@ -91,7 +91,7 @@ FX pages (FX button):
 ## Sequencer
 
 - 16 patterns × 8 tracks × up to 64 steps. Each track has its own length (1–64), so tracks drift against each other.
-- Step flags: on, accent, ratchet 1–4.
+- Step flags: on, accent, ratchet 1–4, and a note (any track plays it; BASS and PLCK are built for it). A notch in the grid cell shows the note's height.
 - Swing 50–75 %. Tempo 40–250 BPM.
 - Pattern changes queue to the next bar while running.
 - Live record: REC turns black keys into drum pads that record, quantized to the nearest step.
@@ -107,7 +107,9 @@ White keys are the 16 steps of the current page; OCT-/OCT+ page through 1–64.
 | PLAY | Start / stop (stop fades everything out in ~0.1 s, effect tails included; stop again = panic) |
 | REC | LIVE mode on/off |
 | SEQ / ENV / FX / GLO | Grid / sound pages / FX pages / global |
+| LFO (hold alone) | POSSESSION: after a moment the kit goes feral, new dirt types, crushed bits, runaway delay and swelling reverb every beat, all drives slammed. Release and every setting snaps back exactly |
 | LFO + step | Accent |
+| Hold a step + K1–K4 | Set that step's note: 16 degrees of a minor scale above the track's TUNE. A step released without a note change turns off as before |
 | ARP + step | Cycle ratchet 1→4 |
 | SCL + step | Set track length to that step |
 | SCL tap / ARP tap | BASS page / MIXER page (a tap is a press under half a second with no step key) |

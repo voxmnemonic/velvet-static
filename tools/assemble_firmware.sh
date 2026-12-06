@@ -24,8 +24,12 @@ git -C "$OUT" checkout --quiet "$FM1_OPEN_COMMIT"
 # 1. Engine + UI sources (shared with the host tests and the browser preview)
 mkdir -p "$OUT/app/velvet"
 cp "$HERE"/engine/vs_engine.c "$HERE"/engine/vs_engine.h "$HERE"/engine/vs_tables.h "$OUT/app/velvet/"
-cp "$HERE"/ui/vs_gfx.c "$HERE"/ui/vs_gfx.h "$HERE"/ui/vs_ui.c "$HERE"/ui/vs_ui.h "$OUT/app/velvet/"
-sed -i 's|#include "../engine/vs_engine.h"|#include "vs_engine.h"|' "$OUT/app/velvet/vs_ui.c"
+cp "$HERE"/ui/vs_gfx.c "$HERE"/ui/vs_gfx.h "$HERE"/ui/vs_ui.h "$OUT/app/velvet/"
+# The panel UI runs only in the control loop, so it is compiled inside
+# app/screen.c, the unit Build.ps1 builds with -Oz (size) instead of -O2.
+# A non-.c name keeps Build.ps1 from also compiling it on its own.
+cp "$HERE"/ui/vs_ui.c "$OUT/app/velvet/vs_ui_unit.h"
+sed -i 's|#include "../engine/vs_engine.h"|#include "vs_engine.h"|' "$OUT/app/velvet/vs_ui_unit.h"
 if [ "$VARIANT" = noaudio ]; then
   echo '#define VS_NO_AUDIO 1' > "$OUT/app/velvet/vs_config.h"
 elif [ "$VARIANT" = fullram ]; then
@@ -38,6 +42,7 @@ fi
 
 # 2. Device glue replaces the stock screen (keeps its -fno-lto entry-unit flags)
 cp "$HERE/firmware/screen.c" "$OUT/app/screen.c"
+printf '\n/* Panel UI, compiled here for -Oz (see assemble_firmware.sh) */\n#include "velvet/vs_ui_unit.h"\n' >> "$OUT/app/screen.c"
 
 # 3. Audio: render Velvet Static instead of the stock instrument
 "$PY" - "$OUT" <<'PY'

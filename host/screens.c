@@ -112,6 +112,26 @@ int main(void)
     { int got = 0; for (int t = 0; t < 8; ++t) got |= vs_state()->pattern[vs_state()->current].length[t] == 3;
       if (!got) { printf("FAIL: SCL+step length\n"); return 1; } }
     { uint8_t led[41]; vs_ui_leds(led); if (led[VS_B_SCL]) { printf("FAIL: SCL hold opened BASS\n"); return 1; } }
+    /* hold a step on the BASS track and turn K1: it gets a note and stays on */
+    in.keys = 1u << 5; step(); vs_ui_update(&in, now);                      /* track 3 (BASS) */
+    in.keys = 0; step();
+    in.keys = 1u << 14; step();                                             /* white key 9: step 9 */
+    in.enc[2] = 3; step(); in.enc[2] = 1; step(); in.enc[2] = 1; step(); dump("note_edit");
+    in.keys = 0; step();
+    {   struct vs_pattern *pp = &vs_state()->pattern[vs_state()->current];
+        int found = 0;
+        for (int k = 0; k < 64; ++k) if ((pp->steps[2][k] & VS_STEP_ON) && (pp->steps[2][k] >> 4) >= 3) found = 1;
+        if (!found) { printf("FAIL: held step note edit\n"); return 1; } }
+    /* LFO held alone: Possession, then everything exactly as it was */
+    {   static uint8_t before[8 * VS_NPARAM]; uint8_t mb[VS_NMPARAM];
+        memcpy(before, vs_state()->param, sizeof before); memcpy(mb, vs_state()->mparam, sizeof mb);
+        press_button(VS_B_PLAY);
+        in.buttons = 1u << VS_B_LFO; step(); tick_ms(300); step(); tick_ms(600); step(); dump("possessed");
+        if (!memcmp(before, vs_state()->param, sizeof before)) { printf("FAIL: possession changed nothing\n"); return 1; }
+        in.buttons = 0; step();
+        if (memcmp(before, vs_state()->param, sizeof before) || memcmp(mb, vs_state()->mparam, sizeof mb)) { printf("FAIL: possession did not restore\n"); return 1; }
+        press_button(VS_B_HOME); in.buttons = 1u << VS_B_LFO; step(); tick_ms(300); step(); tick_ms(600); step(); dump("room_possessed");
+        in.buttons = 0; step(); }
     printf("ok\n");
     return 0;
 }
