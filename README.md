@@ -76,13 +76,13 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Usher's room, full screen and audio-reactive. Floor flames rise with the kick, the Usher's eyes flare and the picture shakes on big hits, moths swarm a swaying bulb with the hats, and the Crawler (a scrap-metal thing with one red eye) bolts and chatters on snare hits. HOME or SEQ goes back to the grid.
-- Sequencer (SEQ): the grid on top. Below it sits the Usher, an original hooded figure whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
+- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits, moths swarm a swaying bulb with the hats, and the Crawler (a scrap-metal thing with one red eye) bolts and chatters on snare hits. HOME or SEQ goes back to the grid.
+- Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
 - Easter eggs (spoilers):
   - Hold all three performance keys to find the seam.
-  - Pattern 13 is not the one; the Usher turns away.
+  - Pattern 13 is not the one; the Magic Maker turns away.
   - Set the tempo to 66 and the room changes.
-  - Leave it stopped for two minutes and the Usher sleeps.
+  - Leave it stopped for two minutes and the Magic Maker sleeps.
   - A moth crosses the panel now and then.
   - SAVE gets a reply.
 

@@ -14,7 +14,7 @@ static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
 static const char *const sound_pages[N_SOUND] = { "BODY", "SHAPE", "FM", "NOISE", "HIT", "DIRT", "GRIT", "SEND", "OUT" };
 static const char *const fx_pages[N_FX] = { "CHORUS", "DELAY", "REVERB", "M.DIRT", "OUTPUT" };
 
-/* The Usher's lines: all original. Up to three lines of 23 characters. */
+/* The Magic Maker's lines: all original. Up to three lines of 23 characters. */
 static const char *const usher_lines[] = {
     "THE KICK REMEMBERS\nWHAT THE SNARE FORGOT.",
     "EVERY LOOP IS A DOOR.\nSOME OPEN INWARD.",
@@ -498,7 +498,28 @@ static void frame_base(uint32_t now)
     header(now);
 }
 
-/* --- The Usher: an original hooded figure who comments on the music --- */
+/* --- The Magic Maker: an original hooded figure who comments on the music.
+ * He weeps light: a blue stream runs from each eye, with drops sliding down
+ * it that glow brighter on loud hits. --- */
+static void tears(int ex_l, int ex_r, int ey, int len, int S, uint32_t now)
+{
+    int glow = (int)vs_output_peak() > 140;
+    for (int e = 0; e < 2; ++e) {
+        int x = e ? ex_r : ex_l;
+        for (int k = 0; k < len; ++k) {                   /* the stream, wavering slightly */
+            int wob = vs_gfx_isin((int)(now / 20u) + k * 9 + e * 80) / 90;
+            vs_gfx_rect(x + wob * S, ey + k * S, S, S, k < 2 ? C_TEAR2 : C_TEAR1);
+        }
+        for (int d = 0; d < 2; ++d) {                     /* drops travelling down it */
+            int pos = (int)((now / 45u + (unsigned)(d * len / 2 + e * 5)) % (unsigned)len);
+            int wob = vs_gfx_isin((int)(now / 20u) + pos * 9 + e * 80) / 90;
+            vs_gfx_rect(x + wob * S, ey + pos * S, S, S * 2, glow ? C_FLASH : C_TEAR3);
+            if (S > 1) vs_gfx_rect(x + wob * S - 1, ey + pos * S - 1, S + 2, S * 2 + 2, C_TEAR2),
+                       vs_gfx_rect(x + wob * S, ey + pos * S, S, S * 2, glow ? C_FLASH : C_TEAR3);
+        }
+    }
+}
+
 static void usher_portrait(int x0, int y0, uint32_t now, int turned, int asleep, int speaking)
 {
     const int W = 44, H = 48, cx = x0 + W / 2;
@@ -531,6 +552,7 @@ static void usher_portrait(int x0, int y0, uint32_t now, int turned, int asleep,
     int kick = (int)vs_track_activity(0);
     int blink = (now % 5200u) < 130u;
     int ey = y0 + 22;
+    tears(cx - 5, cx + 4, ey + 2, 16, 1, now);
     if (asleep || blink) {
         vs_gfx_hline(cx - 6, ey + 1, 3, C_V5); vs_gfx_hline(cx + 3, ey + 1, 3, C_V5);
     } else {
@@ -605,7 +627,7 @@ static void usher_panel(uint32_t now, int y0)
         line[li++] = *c;
     }
     if (typing && ty >= 0 && ((now / 120u) & 1u)) vs_gfx_rect(tx, ty + 7, 5, 1, C_B3);
-    vs_gfx_text(x0 + 140, y0 + h - 11, "THE USHER", C_V6, 1);
+    vs_gfx_text(x0 + w - 4 - vs_gfx_text_width("THE MAGIC MAKER", 1), y0 + h - 11, "THE MAGIC MAKER", C_V6, 1);
     if (now - ui.moth_at > 45000u) ui.moth_at = now;
     moth(x0 + 50, y0 + 2, w - 52, h - 16, now);
 }
@@ -731,7 +753,8 @@ static void scene_moths(uint32_t now, int bx, int by)
     }
 }
 
-/* The Usher, twice the size: hood of velvet folds, a face of static, two eyes. */
+/* The Magic Maker, twice the size: velvet hood, a face of static, two eyes
+ * weeping blue light. */
 static void scene_usher(uint32_t now, int cx, int top)
 {
     const int S = 2, W = 46, H = 52;
@@ -757,6 +780,7 @@ static void scene_usher(uint32_t now, int cx, int top)
                 vs_gfx_rect(cx + x * S, top + (25 + y) * S, S, S, c);
             }
     int blink = (now % 5200u) < 130u, ey = top + 22 * S;
+    tears(cx - 10, cx + 8, ey + 4, 15, S, now);
     if (blink) { vs_gfx_hline(cx - 12, ey + 2, 6, C_V5); vs_gfx_hline(cx + 6, ey + 2, 6, C_V5); return; }
     if (kick > 150) {                                      /* flare: a halo that grows with the kick */
         int g = 2 + kick / 64;
