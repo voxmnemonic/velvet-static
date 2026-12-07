@@ -1,0 +1,236 @@
+<title>Velvet Static Controls</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: a field guide for one instrument
+   IDEA the laminated control card that lives in a drum machine's case
+   PICTURE the panel itself, every control a button you press to read what it does
+   COLOUR velvet black ground, bone ink, curtain red, tear blue for locks and notes
+   TYPE Big Shoulders Display + IBM Plex Sans
+   LAYOUT laptop: panel left, reading card right; phone: panel, then card, then sections */
+:root{color-scheme:dark;--bg:#0e0809;--panel:#1a0f11;--edge:#3a1d21;--ink:#eee3d2;--dim:#b3a493;--red:#d3203a;--red2:#7c1222;--blue:#4c8dff;--key:#e9dfcf;--keyink:#1a0f11}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:"Big Shoulders Display",Impact,sans-serif;letter-spacing:-.01em;line-height:1.05;margin:0}
+h1{font-size:clamp(36px,6vw,56px);font-weight:800}
+h2{font-size:clamp(28px,3.6vw,38px);font-weight:800;margin-bottom:14px}
+h3{font-size:22px;font-weight:700;margin-bottom:6px}
+.lede{color:var(--dim);max-width:62ch;margin:8px 0 0}
+.top{background:linear-gradient(180deg,#2a0c12,var(--bg));border-bottom:1px solid var(--edge)}
+.first{display:grid;gap:24px;margin-top:22px;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:start}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:16px;display:grid;gap:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.screen{flex:1 1 220px;min-height:118px;border-radius:8px;background:#050304;border:1px solid var(--edge);display:grid;place-items:center;text-align:center;padding:10px;cursor:pointer;color:var(--dim);font-size:14px}
+.screen b{display:block;font-family:"Big Shoulders Display",sans-serif;font-size:24px;color:var(--ink)}
+.knobs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex:1 1 260px}
+.enc{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.k{display:grid;justify-items:center;gap:4px;background:none;border:0;color:var(--ink);cursor:pointer;padding:6px 2px;border-radius:8px;font:600 13px "IBM Plex Sans",sans-serif}
+.k i{width:44px;height:44px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#5a4a46,#1c1214 70%);border:2px solid #4b3a37;position:relative}
+.k i::after{content:"";position:absolute;left:50%;top:5px;width:3px;height:12px;margin-left:-1.5px;background:var(--key);border-radius:2px}
+.k.big i{width:54px;height:54px}
+.btns{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.b{min-height:44px;border-radius:8px;border:1px solid #4b3035;background:#2a171b;color:var(--ink);font:600 13px "IBM Plex Sans",sans-serif;cursor:pointer;display:grid;place-items:center;padding:4px;line-height:1.15;text-align:center}
+.b small{display:block;font-weight:400;color:var(--dim);font-size:12px}
+.b.play{background:var(--red2);border-color:var(--red)}
+.keys{display:grid;gap:6px}
+.blk{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:5px}
+.wht{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px}
+.blk button{height:46px;border-radius:0 0 6px 6px;background:#0a0607;border:1px solid #3d2a2c;color:var(--ink);font:600 12px "IBM Plex Sans",sans-serif;cursor:pointer;padding:2px}
+.blk button.perf{background:#24070d;border-color:var(--red2)}
+.wht button{height:58px;border-radius:0 0 6px 6px;background:var(--key);color:var(--keyink);border:1px solid #bfb2a0;font:600 13px "IBM Plex Sans",sans-serif;cursor:pointer;display:grid;align-content:end;padding-bottom:6px}
+.wht button:nth-child(4n+1){background:#f7efe2}
+button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.sel{box-shadow:0 0 0 2px var(--red) inset}
+.wht button.sel,.blk button.sel{box-shadow:0 0 0 3px var(--red) inset}
+.legend{font-size:13px;color:var(--dim)}
+.card{position:sticky;top:16px;background:#f3eadb;color:#1b1012;border-radius:14px;padding:20px 22px;min-height:300px}
+.card h3{font-size:32px;color:#1b1012}
+.card .what{color:#5a2a31;font-weight:600;margin:2px 0 12px}
+.card dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 14px;margin:0}
+.card dt{font-weight:600;white-space:nowrap}
+.card dd{margin:0}
+.card .tag{display:inline-block;background:#1b1012;color:#f3eadb;border-radius:4px;padding:0 6px;font-size:13px;font-weight:600}
+.grid2{display:grid;gap:28px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.box{border-top:2px solid var(--red);padding-top:14px}
+.recipe{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr);gap:8px 16px;margin:0}
+.recipe dt{font-weight:600;color:var(--ink)}
+.recipe dd{margin:0;color:var(--dim)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--edge);vertical-align:top}
+th{color:var(--dim);font-weight:600}
+td b{color:var(--ink)}
+.blue{color:var(--blue)}
+.red{color:var(--red)}
+.note{font-size:13px;color:var(--dim);margin-top:10px}
+@media(max-width:900px){.first{grid-template-columns:minmax(0,1fr)}.card{position:static}}
+@media(max-width:600px){.btns{grid-template-columns:repeat(4,minmax(0,1fr))}.wht{grid-template-columns:repeat(8,minmax(0,1fr))}.blk{grid-template-columns:repeat(6,minmax(0,1fr))}.recipe{grid-template-columns:minmax(0,1fr)}.recipe dd{margin-bottom:8px}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--edge)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--dim)}}
+</style>
+
+<section class="band top"><div class="wrap">
+  <h1>Velvet Static controls</h1>
+  <p class="lede">Press any control on the panel to see what it does. Most buttons do one thing when tapped, another when held, and a third when held with a step key.</p>
+  <div class="first">
+    <div class="panel" id="panel" aria-label="Panel map">
+      <div class="row">
+        <div class="screen" data-id="screen" role="button" tabindex="0"><div><b>Screen</b>What each page shows</div></div>
+        <div class="knobs" id="knobs"></div>
+      </div>
+      <div class="enc" id="enc"></div>
+      <div class="btns" id="btns"></div>
+      <div class="keys">
+        <div class="blk" id="blk"></div>
+        <div class="wht" id="wht"></div>
+      </div>
+      <div class="legend">Schematic: groups match the panel's functions, not its exact positions. Black keys run left to right, white keys are steps 1–16 of the current page.</div>
+    </div>
+    <aside class="card" id="card" aria-live="polite"></aside>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div class="box">
+    <h2>Writing a pattern</h2>
+    <dl class="recipe">
+      <dt>Pick a track</dt><dd>Black keys 1–8, or turn SELECT.</dd>
+      <dt>Turn a step on or off</dt><dd>Tap its white key. OCT− / OCT+ move between steps 1–16, 17–32, 33–48 and 49–64.</dd>
+      <dt>Accent</dt><dd>Hold LFO, tap the step.</dd>
+      <dt>Ratchet (roll)</dt><dd>Hold ARP, tap the step. Each tap cycles 1 → 2 → 3 → 4 hits.</dd>
+      <dt>Track length</dt><dd>Hold SCL, tap the last step. Tracks can have different lengths and drift against each other.</dd>
+      <dt>Mute</dt><dd>Hold EDIT, tap the track's black key.</dd>
+      <dt>Clear a track</dt><dd>Hold EDIT, press OCT−. Its locks go too.</dd>
+      <dt>Copy the pattern</dt><dd>Hold EDIT, press OCT+. Copies steps and locks to the next pattern.</dd>
+      <dt>Change pattern</dt><dd>Hold HOME, tap a white key 1–16. While playing it switches at the end of the bar.</dd>
+      <dt>Record live</dt><dd>Press REC, then play the black keys 1–8 as pads. Hits land on the nearest step; hold LFO for accents.</dd>
+    </dl>
+  </div>
+  <div class="box">
+    <h2>Notes and locks, per step</h2>
+    <p class="note" style="margin:0 0 12px;font-size:15px">Hold a step's white key, then turn a knob. The step turns on and keeps the change when you let go.</p>
+    <dl class="recipe">
+      <dt>Note <span class="blue">(grid)</span></dt><dd>Hold step + <b>K4</b>. 16 notes of a minor scale above the track's TUNE. A black notch in the cell shows how high.</dd>
+      <dt>Quick locks <span class="blue">(grid)</span></dt><dd>Hold step + <b>K1</b> drive, <b>K2</b> distortion type, <b>K3</b> decay.</dd>
+      <dt>Any parameter <span class="blue">(sound page)</span></dt><dd>Press ENV, go to the page you want, hold step + <b>K1–K4</b>. The dials show the step's locked values while you hold it.</dd>
+      <dt>See them</dt><dd>Steps with locks get a small blue mark in the grid.</dd>
+      <dt>Remove them</dt><dd>Hold EDIT, tap the step.</dd>
+      <dt>How many</dt><dd>16 locks per pattern, shared by all tracks. One lock is one parameter on one step. Ratchets keep their step's locks.</dd>
+    </dl>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Every page and how to reach it</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Page</th><th>Open with</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead>
+    <tbody id="pages"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div class="box">
+    <h2>Sound pages (ENV)</h2>
+    <p class="note" style="margin:0 0 10px;font-size:15px">Nine pages per track. ENV again or the PAGE encoder moves to the next one.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead>
+      <tbody id="sound"></tbody>
+    </table></div>
+  </div>
+  <div class="box">
+    <h2>Effects</h2>
+    <p class="note" style="margin:0 0 10px;font-size:15px">One shared chorus, delay and reverb. A track reaches them only when it is switched on in SENDS (tap LFO); its send knobs set how much goes in. Turning a send up switches the track on.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>FX page</th><th>K1</th><th>K2</th><th>K3</th><th>K4</th></tr></thead>
+      <tbody id="fx"></tbody>
+    </table></div>
+    <h3 style="margin-top:22px">Performing</h3>
+    <dl class="recipe">
+      <dt>Possession</dt><dd>Hold LFO on its own. A 1/16 beat repeat with small glitches; the pattern keeps time underneath.</dd>
+      <dt>FILL · STUTTER · BLAST</dt><dd>Hold black keys 9, 10, 11: double every ratchet, loop the current step, slam every drive.</dd>
+      <dt>MIDI in</dt><dd>Notes 36–43 on any channel play tracks 1–8. Start and Stop run the sequencer.</dd>
+    </dl>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div class="box">
+    <h2>Saving projects</h2>
+    <dl class="recipe">
+      <dt>Open FILES</dt><dd>Press SAVE. 16 project slots, each holding the whole kit, all 16 patterns, locks and mixer.</dd>
+      <dt>Pick a slot</dt><dd>SELECT or K1.</dd>
+      <dt>Name it</dt><dd>K3 moves the cursor, K4 changes the letter.</dd>
+      <dt>White keys 1–4</dt><dd>LOAD · SAVE · CLEAR · NEW. Anything that would overwrite asks for a second press. SAVE again also saves.</dd>
+    </dl>
+  </div>
+  <div class="box">
+    <h2>In the emulator</h2>
+    <dl class="recipe">
+      <dt>Hold a step and turn</dt><dd>Hold the step's key on your computer keyboard and turn the knob with the mouse. A mouse click lets go before you reach the knob.</dd>
+      <dt>Speed</dt><dd>Run it at mhz=200.</dd>
+      <dt>The room</dt><dd>HOME. The man in the well only comes up while the pattern plays.</dd>
+    </dl>
+  </div>
+</div></section>
+
+<script>
+{
+const C = {
+  screen:{n:"Screen",w:"Shows the page you're on",d:[["SEQ","The grid: 8 tracks, 16 steps a page, the Magic Maker below"],["HOME","The room, full screen"],["Bottom line","Messages: notes, locks, saves"]]},
+  K1:{n:"K1",w:"First value knob",d:[["Grid","Drive of the selected track"],["Grid, step held","Lock drive for that step"],["Sound page","First value on the page"],["Sound page, step held","Lock it for that step"],["BASS / MIXER","Track 1 or 5 of the bank"],["SENDS","Chorus send"],["FILES","Pick a slot"],["GLO","Tempo"]]},
+  K2:{n:"K2",w:"Second value knob",d:[["Grid","Distortion type of the selected track"],["Grid, step held","Lock distortion type for that step"],["Sound page","Second value"],["SENDS","Delay send"],["GLO","Swing"]]},
+  K3:{n:"K3",w:"Third value knob",d:[["Grid","Decay of the selected track"],["Grid, step held","Lock decay for that step"],["Sound page","Third value"],["SENDS","Reverb send"],["FILES","Move the name cursor"],["GLO","Track length"]]},
+  K4:{n:"K4",w:"Fourth value knob",d:[["Grid","Tune of the selected track"],["Grid, step held","Set that step's note"],["Sound page","Fourth value"],["SENDS","Pick the track"],["FILES","Change the letter"],["GLO","Pattern"]]},
+  SELECT:{n:"SELECT",w:"Main encoder",d:[["Anywhere","Selected track"],["FILES","Pick a slot"]]},
+  TEMPO:{n:"TEMPO",w:"Encoder",d:[["Anywhere","Tempo, 40–250 BPM"]]},
+  PAGE:{n:"PAGE",w:"Encoder",d:[["ENV","Next or previous sound page"],["FX","Next or previous FX page"]]},
+  MASTER:{n:"MASTER",w:"Volume knob",d:[["Anywhere","Output volume"]]},
+  PLAY:{n:"PLAY",w:"Transport",d:[["Tap","Start or stop. Stop fades everything out, effect tails included"],["Tap while stopped","Panic: silence"]]},
+  REC:{n:"REC",w:"Live mode",d:[["Tap","LIVE on or off: black keys 1–8 become pads that record onto the nearest step"],["LFO + pad","Accented hit"]]},
+  SEQ:{n:"SEQ",w:"The grid",d:[["Tap","Back to the step grid from anywhere"]]},
+  ENV:{n:"ENV",w:"Sound pages",d:[["Tap","Open the selected track's sound pages; tap again for the next of nine"]]},
+  FX:{n:"FX",w:"Effect pages",d:[["Tap","Chorus, delay, reverb, master dirt, output; tap again for the next"]]},
+  GLO:{n:"GLO",w:"Global",d:[["Tap","Tempo, swing, track length, pattern on K1–K4"]]},
+  SAVE:{n:"SAVE",w:"Projects",d:[["Tap","Open FILES"],["In FILES","Save to the selected slot"]]},
+  HOME:{n:"HOME",w:"The room",d:[["Tap","The Magic Maker's room, full screen. Tap again for the grid"],["Hold + step","Pick pattern 1–16"]]},
+  SCL:{n:"SCL",w:"Length and bass",d:[["Tap","BASS page: low-end boost per track"],["Hold + step","Track length ends on that step"]]},
+  ARP:{n:"ARP",w:"Ratchets and mixer",d:[["Tap","MIXER page: level and meter per track"],["Hold + step","Cycle the step's ratchet, 1–4 hits"]]},
+  LFO:{n:"LFO",w:"Sends, accents, Possession",d:[["Tap","SENDS page: which tracks reach the FX"],["Hold alone","Possession: glitching 1/16 beat repeat while held"],["Hold + step","Accent the step"],["Hold + pad (LIVE)","Accented hit"]]},
+  EDIT:{n:"EDIT",w:"Edit modifier",d:[["Hold + black key","Mute or unmute the track"],["Hold + step","Clear that step's locks"],["Hold + OCT−","Clear the track"],["Hold + OCT+","Copy the pattern to the next one"]]},
+  "OCT-":{n:"OCT−",w:"Step page down",d:[["Tap","Previous 16 steps"],["EDIT +","Clear the track"]]},
+  "OCT+":{n:"OCT+",w:"Step page up",d:[["Tap","Next 16 steps (up to 64)"],["EDIT +","Copy the pattern"]]},
+  step:{n:"Steps 1–16",w:"White keys",d:[["Tap","Step on or off"],["Hold + K4 (grid)","Set its note"],["Hold + K1–K3 (grid)","Lock drive, type, decay"],["Hold + knob (sound page)","Lock that value"],["SENDS","Keys 1–8 switch a track's FX on or off"],["FILES","Keys 1–4: load, save, clear, new"]]},
+  track:{n:"Tracks 1–8",w:"Black keys",d:[["Tap","Select the track"],["LIVE","Play and record it"],["EDIT +","Mute it"]]},
+  FILL:{n:"FILL",w:"Black key 9",d:[["Hold","Every hit rolls: ratchets doubled"]]},
+  STUT:{n:"STUTTER",w:"Black key 10",d:[["Hold","Loops the current step"]]},
+  BLAST:{n:"BLAST",w:"Black key 11",d:[["Hold","Slams every track's drive"],["9 + 10 + 11","Hold all three for a surprise"]]}
+};
+const TRK=["KICK","SNAR","BASS","HATC","HATO","TOM","PLCK","STMP"];
+const $=id=>document.getElementById(id);
+$("knobs").innerHTML=["K1","K2","K3","K4"].map(k=>`<button class="k" data-id="${k}"><i></i>${k}</button>`).join("");
+$("enc").innerHTML=["SELECT","TEMPO","PAGE","MASTER"].map(k=>`<button class="k big" data-id="${k}"><i></i>${C[k].n}</button>`).join("");
+const B=[["PLAY","start/stop"],["REC","live"],["SEQ","grid"],["ENV","sound"],["FX","effects"],["GLO","global"],["SAVE","files"],["HOME","room"],["SCL","bass"],["ARP","mixer"],["LFO","sends"],["EDIT",""],["OCT-","page"],["OCT+","page"]];
+$("btns").innerHTML=B.map(([k,s])=>`<button class="b${k=="PLAY"?" play":""}" data-id="${k}">${C[k].n}<small>${s}</small></button>`).join("");
+$("blk").innerHTML=TRK.map((t,i)=>`<button data-id="track" title="Track ${i+1}">${i+1}<br>${t}</button>`).join("")+[["FILL","FILL"],["STUT","STUT"],["BLAST","BLST"]].map(([k,l])=>`<button class="perf" data-id="${k}">${l}</button>`).join("");
+$("wht").innerHTML=Array.from({length:16},(_,i)=>`<button data-id="step">${i+1}</button>`).join("");
+function show(id,el){
+  const c=C[id]; if(!c) return;
+  $("card").innerHTML=`<h3>${c.n}</h3><div class="what">${c.w}</div><dl>${c.d.map(([a,b])=>`<dt><span class="tag">${a}</span></dt><dd>${b}</dd>`).join("")}</dl>`;
+  document.querySelectorAll("#panel .sel").forEach(e=>e.classList.remove("sel"));
+  if(el) el.classList.add("sel");
+}
+$("panel").addEventListener("click",e=>{const el=e.target.closest("[data-id]");if(el)show(el.dataset.id,el);});
+$("panel").addEventListener("keydown",e=>{const el=e.target.closest("[data-id]");if(el&&(e.key=="Enter"||e.key==" ")){e.preventDefault();show(el.dataset.id,el);}});
+show("LFO",document.querySelector('[data-id="LFO"]'));
+
+const P=[["Grid (SEQ)","SEQ","Drive","Dist. type","Decay","Tune"],["Sound pages","ENV","—","—","—","—  (the page's four values)"],["Effects","FX","—","—","—","—  (the page's four values)"],["Global","GLO","Tempo","Swing","Track length","Pattern"],["BASS","Tap SCL","Bank track 1","Bank track 2","Bank track 3","Bank track 4"],["MIXER","Tap ARP","Bank level 1","Bank level 2","Bank level 3","Bank level 4"],["SENDS","Tap LFO","Chorus send","Delay send","Reverb send","Track"],["FILES","SAVE","Slot","—","Name cursor","Letter"],["The room","HOME","—","—","—","—"]];
+const H=["Page","Open with","K1","K2","K3","K4"];
+$("pages").innerHTML=P.map(r=>`<tr>${r.map((v,i)=>`<td data-l="${H[i]}">${i==0?`<b>${v}</b>`:v}</td>`).join("")}</tr>`).join("");
+const S=[["BODY","Tune","Decay","Pitch amount","Pitch decay"],["SHAPE","Hold","Sub","Snap","Resonance"],["FM","Ratio","Index","FM decay","Feedback"],["NOISE","Noise","Noise type","Noise decay","Noise tone"],["HIT","Click","Punch","Accent","Vary"],["DIRT","Drive","Type","Shape","Bias"],["GRIT","Bits","Rate","Tone","Mix"],["SEND","Chorus","Delay","Reverb","Duck"],["OUT","Level","Pan","Choke","Gate"]];
+$("sound").innerHTML=S.map(r=>`<tr>${r.map((v,i)=>i?`<td>${v}</td>`:`<td><b>${v}</b></td>`).join("")}</tr>`).join("");
+const F=[["CHORUS","Rate","Depth","Width","Return"],["DELAY","Time","Feedback","Tone","Dirt"],["REVERB","Size","Damp","Gate","Return"],["M.DIRT","Drive","Type","Shape","Bias"],["OUTPUT","Bits","Tone","Mix","Out"]];
+$("fx").innerHTML=F.map(r=>`<tr>${r.map((v,i)=>i?`<td>${v}</td>`:`<td><b>${v}</b></td>`).join("")}</tr>`).join("");
+document.querySelector(".screen").addEventListener("keydown",()=>{});
+}
+</script>
