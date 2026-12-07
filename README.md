@@ -51,7 +51,7 @@ Per-track pages (ENV button cycles them, or the PAGE encoder):
 - HIT: CLICK (noise tick), PUNCH (post-dirt transient lift), ACCENT, VARY (per-hit pitch and level wobble)
 - DIRT: DRIVE, TYPE, SHAPE, BIAS (asymmetry, with the DC offset cancelled). The screen draws the live transfer curve.
 - GRIT: BITS (16 → 2), RATE (sample-rate reduction), TONE, MIX (wet/dry for the whole dirt stage)
-- SEND: CHORUS, DELAY, REVERB, DUCK (sidechain from the kick). These are send levels into the three shared effects on the FX pages, linear: half way sends half the signal (-6 dB). The FX pages set each effect's character and its RETURN level.
+- SEND: CHORUS, DELAY, REVERB, DUCK (sidechain from the kick). A track only reaches the FX when it is routed (LFO tap, SENDS page; by default SNAR, TOM, PLCK and STMP are). These are send levels into the three shared effects on the FX pages, linear: half way sends half the signal (-6 dB). The FX pages set each effect's character and its RETURN level.
 - OUT: LEVEL, PAN, CHOKE (groups 1–3), GATE (hard cut after 10–610 ms)
 
 What SHAPE does for each distortion type:
@@ -76,7 +76,7 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. Every 22 seconds a man hauls himself out of the well, recites the next verse of his song (seven verses, in turn), and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
+- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. While the pattern plays, every 22 seconds a man hauls himself out of the well, recites the next verse of his song (seven verses, in turn), and sinks back down; stop and he sinks out of sight; kicks jolt him upward. HOME or SEQ goes back to the grid.
 - BASS (tap SCL): a low-end boost per track, flat to about +12 dB below 120 Hz. K1–K4 move four tracks at a time, the bank of the selected track (pick the other four with a track key). Tap SCL again for the grid.
 - MIXER (tap ARP): a level fader and live meter per track, K1–K4 as on BASS.
 - Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
@@ -107,7 +107,8 @@ White keys are the 16 steps of the current page; OCT-/OCT+ page through 1–64.
 | PLAY | Start / stop (stop fades everything out in ~0.1 s, effect tails included; stop again = panic) |
 | REC | LIVE mode on/off |
 | SEQ / ENV / FX / GLO | Grid / sound pages / FX pages / global |
-| LFO (hold alone) | POSSESSION: after a moment the kit goes feral, new dirt types, crushed bits, runaway delay and swelling reverb every beat, all drives slammed. Release and every setting snaps back exactly |
+| LFO tap | SENDS page: FX routing. Keys 1–8 switch each track's sends on or off; K1–K3 set the selected track's chorus, delay and reverb sends; K4 picks the track. Turning a send up on an unrouted track routes it |
+| LFO (hold alone) | POSSESSION: a 1/16 beat repeat of the last step with hits, with slight glitches (dropouts, 1/32 rolls, semitone slips). The pattern keeps time underneath, so letting go drops back in on the beat |
 | LFO + step | Accent |
 | Hold a step + K1–K4 | Set that step's note: 16 degrees of a minor scale above the track's TUNE. A step released without a note change turns off as before |
 | ARP + step | Cycle ratchet 1→4 |

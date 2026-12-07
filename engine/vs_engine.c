@@ -328,9 +328,10 @@ static void recompute_track(unsigned t)
         c->svf_a3 = (int32_t)((g * c->svf_a2) >> 16);
     }
     /* sends, linear: half way = half the signal into the effect (-6 dB) */
-    c->cho = p[VS_CHO] * 132104;
-    c->dly = p[VS_DLY] * 132104;
-    c->vrb = p[VS_VRB] * 132104;
+    int fx = (int)(st.fx_on >> t & 1u) * 132104;           /* routed to the FX or not */
+    c->cho = p[VS_CHO] * fx;
+    c->dly = p[VS_DLY] * fx;
+    c->vrb = p[VS_VRB] * fx;
     c->duck = p[VS_DUCK] * 132104;
     c->level = p[VS_LEVEL] * p[VS_LEVEL] * 1040;
     uint32_t ph = (uint32_t)p[VS_PAN] * 8454660u;           /* 0..quarter turn */
@@ -488,6 +489,7 @@ void vs_engine_load_defaults(void)
     st.slot = 0xff;
     for (unsigned t = 0; t < VS_TRACKS; ++t) st.bass[t] = 0;
     st.bass[0] = 40; st.bass[5] = 30;          /* a little extra weight on kick and tom */
+    st.fx_on = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7);   /* SNAR TOM PLCK STMP to the FX */
     load_demo();
 }
 
@@ -531,6 +533,13 @@ void vs_param_set(unsigned t, unsigned p, int v)
 {
     if (t >= VS_TRACKS || p >= VS_NPARAM) return;
     st.param[t][p] = (uint8_t)clampi(v, 0, 127);
+    recompute_track(t);
+}
+
+void vs_fx_route(unsigned t, int on)
+{
+    if (t >= VS_TRACKS) return;
+    if (on) st.fx_on |= (uint8_t)(1u << t); else st.fx_on &= (uint8_t)~(1u << t);
     recompute_track(t);
 }
 
@@ -655,9 +664,23 @@ VS_INLINE void step_tick(void)
     }
     p = &st.pattern[st.current];
     unsigned perf = perf_mask;
-    if ((perf & VS_PERF_STUTTER) && !stutter_on) { stutter_on = 1; stutter_tick = tick; }
+    if ((perf & VS_PERF_STUTTER) && !stutter_on) {
+        stutter_on = 1; stutter_tick = tick;
+        for (unsigned back = 0; back < 4 && tick >= back; ++back) {   /* a step with hits in it */
+            unsigned hits = 0;
+            for (unsigned t = 0; t < VS_TRACKS; ++t) {
+                unsigned len = p->length[t]; if (!len || len > VS_MAX_STEPS) len = 16;
+                hits |= p->steps[t][(tick - back) % len] & VS_STEP_ON;
+            }
+            if (hits) { stutter_tick = tick - back; break; }
+        }
+    }
     if (!(perf & VS_PERF_STUTTER)) stutter_on = 0;
     uint32_t at = stutter_on ? stutter_tick : tick;
+    /* GLITCH on a repeat: now and then a dropout, a 1/32 roll, or a semitone slip */
+    uint32_t gl = (stutter_on && (perf & VS_PERF_GLITCH)) ? (uint32_t)white() >> 8 : 0;
+    if ((gl & 0x8007u) == 0x8000u) return;
+    uint32_t slip = (gl >> 5 & 15u) == 1u ? 61858u : ((gl >> 5 & 15u) == 2u ? 69433u : 65536u);
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
         unsigned len = p->length[t]; if (!len || len > VS_MAX_STEPS) len = 16;
         unsigned pos = (unsigned)(at % len);
@@ -668,9 +691,10 @@ VS_INLINE void step_tick(void)
         int acc = (s & VS_STEP_ACCENT) != 0;
         unsigned vel = acc ? 127 : 96;
         int n = (int)((s >> 2) & 3u) + 1;
-        if ((perf & VS_PERF_FILL) && n < 4) n = n * 2 > 4 ? 4 : n * 2;
+        if (((perf & VS_PERF_FILL) || (gl >> 9 & 7u) == 1u) && n < 4) n = n * 2 > 4 ? 4 : n * 2;
         voice_trigger(t, vel, acc, s >> 4);
         struct vs_voice *v = &voice[t];
+        v->pitch_mul = (uint32_t)(((uint64_t)v->pitch_mul * slip) >> 16);
         if (n > 1) {
             v->ratchet_left = n - 1;
             v->ratchet_every = current_step_len / n;

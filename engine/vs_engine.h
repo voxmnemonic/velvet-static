@@ -74,15 +74,17 @@ struct vs_state {
     struct vs_pattern pattern[VS_PATTERNS];
     char name[12];                 /* project name, A-Z 0-9 space - # (no terminator) */
     uint8_t slot;                  /* project slot it was last saved to/loaded from, 0xff none */
-    uint8_t bass[VS_TRACKS];       /* low-end boost per track, 0..127 (added in v5: keep last) */
+    uint8_t bass[VS_TRACKS];       /* low-end boost per track, 0..127 (added in v5) */
+    uint8_t fx_on;                 /* bit per track: its sends reach the FX (added in v6: keep last) */
 };
-/* Size of a v4 save, which is this struct minus the bass[] at the end. */
-#define VS_STATE_V4_BYTES (sizeof(struct vs_state) - VS_TRACKS)
+/* Older saves are this struct cut short: v5 has no fx_on, v4 no bass[] either. */
+#define VS_STATE_V5_BYTES (sizeof(struct vs_state) - 1)
+#define VS_STATE_V4_BYTES (VS_STATE_V5_BYTES - VS_TRACKS)
 #define VS_SLOTS 16
 #define VS_NAME_LEN 12
 
 /* Performance macros, held from the panel. */
-enum { VS_PERF_FILL = 1, VS_PERF_STUTTER = 2, VS_PERF_BLAST = 4 };
+enum { VS_PERF_FILL = 1, VS_PERF_STUTTER = 2, VS_PERF_BLAST = 4, VS_PERF_GLITCH = 8 };
 
 /* --- Lifecycle --- */
 void vs_engine_init(void);                         /* defaults + demo kit */
@@ -92,7 +94,8 @@ void vs_engine_apply_all(void);                    /* after loading a state */
 
 /* --- Control-context edits (UI / MIDI task) --- */
 void vs_param_set(unsigned track, unsigned p, int value);
-void vs_bass_set(unsigned track, int value);   /* 0..127: 0 = flat, 127 = about +12 dB below 120 Hz */
+void vs_bass_set(unsigned track, int value);
+void vs_fx_route(unsigned track, int on);       /* the track's sends reach the FX or not */   /* 0..127: 0 = flat, 127 = about +12 dB below 120 Hz */
 void vs_mparam_set(unsigned p, int value);
 void vs_trigger(unsigned track, unsigned velocity);   /* panel task, queued, 1..127 */
 void vs_trigger_midi(unsigned track, unsigned velocity); /* MIDI task, separate queue */

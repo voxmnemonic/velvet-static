@@ -113,6 +113,18 @@ int main(void)
         st->bass[0] = 99;
         CHECK(project_info(5, nm) == 1 && strcmp(nm, "OLD SAVE") == 0, "v4 slot listed");
         CHECK(project_load(5) == 0 && st->param[0][VS_TUNE] == 77 && st->bass[0] == 0, "v4 slot loads, bass flat");
+        CHECK(st->fx_on == 0xff, "v4 slot: every track routed to the FX, as before");
+    }
+    /* a v5 project (bass, no FX routing) */
+    {
+        struct vs_header h5 = { VS_PMAGIC, 5u, 0, (uint32_t)VS_STATE_V5_BYTES, 0 };
+        struct vs_state old = *st; old.param[0][VS_TUNE] = 66; old.bass[2] = 50; old.slot = 6;
+        h5.crc = vs_crc32(&old, VS_STATE_V5_BYTES);
+        uint32_t at = VS_PROJ_BASE + 6u * VS_SLOT_BYTES;
+        memset(part + at, 0xff, VS_SLOT_BYTES);
+        memcpy(part + at, &h5, sizeof h5); memcpy(part + at + sizeof h5, &old, VS_STATE_V5_BYTES);
+        st->fx_on = 0;
+        CHECK(project_load(6) == 0 && st->param[0][VS_TUNE] == 66 && st->bass[2] == 50 && st->fx_on == 0xff, "v5 slot loads");
     }
     /* MIDI routing */
     vs_device_midi((const uint8_t[]){0xfa}, 1);

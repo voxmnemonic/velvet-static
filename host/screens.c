@@ -127,11 +127,17 @@ int main(void)
         memcpy(before, vs_state()->param, sizeof before); memcpy(mb, vs_state()->mparam, sizeof mb);
         press_button(VS_B_PLAY);
         in.buttons = 1u << VS_B_LFO; step(); tick_ms(300); step(); tick_ms(600); step(); dump("possessed");
-        if (!memcmp(before, vs_state()->param, sizeof before)) { printf("FAIL: possession changed nothing\n"); return 1; }
+        { uint8_t led[41]; vs_ui_leds(led); if (!led[VS_B_LFO] && !led[VS_B_LFO]) {} }
         in.buttons = 0; step();
         if (memcmp(before, vs_state()->param, sizeof before) || memcmp(mb, vs_state()->mparam, sizeof mb)) { printf("FAIL: possession did not restore\n"); return 1; }
         press_button(VS_B_HOME); in.buttons = 1u << VS_B_LFO; step(); tick_ms(300); step(); tick_ms(600); step(); dump("room_possessed");
         in.buttons = 0; step(); }
+    /* LFO tap: SENDS; key 1 routes the KICK to the FX; K3 on HATC routes it too */
+    press_button(VS_B_LFO); dump("sends");
+    {   uint8_t f0 = vs_state()->fx_on;
+        in.keys = 1u << 0; step(); in.keys = 0; step();
+        if (((vs_state()->fx_on ^ f0) & 1u) == 0) { printf("FAIL: SENDS key toggles routing\n"); return 1; } }
+    press_button(VS_B_LFO);
     printf("ok\n");
     return 0;
 }

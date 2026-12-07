@@ -5,7 +5,7 @@
 #include "vs_gfx.h"
 #include "../engine/vs_engine.h"
 
-enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER, VIEW_BASS, VIEW_MIX };
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER, VIEW_BASS, VIEW_MIX, VIEW_SENDS };
 
 static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
 static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
@@ -62,9 +62,10 @@ static struct {
     uint32_t scl_at, arp_at; uint8_t scl_used, arp_used;
     /* a held step key: K1-K4 set its note; released untouched, an on step turns off */
     int hold_key, hold_step, hold_track; uint8_t hold_was_on, hold_edit;
-    /* LFO held on its own: Possession. The kit is kept here and put back on release. */
-    uint32_t lfo_at, poss_next; uint8_t lfo_used, possessed;
-    uint8_t bak_p[VS_TRACKS * VS_NPARAM], bak_m[VS_NMPARAM];
+    /* LFO: a tap opens SENDS; held on its own, Possession (a glitching 1/16 beat repeat) */
+    uint32_t lfo_at; uint8_t lfo_used, possessed;
+    /* the man in the well keeps his own clock, which runs only while the pattern plays */
+    uint32_t well_t, well_last; uint8_t well_verse;
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -98,6 +99,7 @@ void vs_ui_notice(const char *text, uint32_t now, uint32_t ms)
 void vs_ui_init(const struct vs_ui_hooks *hooks)
 {
     ui.confirm_key = -1; ui.hold_key = -1;
+    ui.well_t = 19000u; ui.well_verse = 6;          /* first verse comes up a few seconds after PLAY */
     ui.view = VIEW_BOOT;
     ui.track = 0;
     if (hooks) ui.hooks = *hooks;
@@ -194,42 +196,9 @@ static void step_press(int i, uint32_t held, uint32_t now)
 /* ---------------- Possession (LFO held alone) ---------------- */
 static void possess(int on, uint32_t now)
 {
-    struct vs_state *s = vs_state();
-    uint8_t *kp = &s->param[0][0];
-    if (on && !ui.possessed) {
-        for (int i = 0; i < VS_TRACKS * VS_NPARAM; ++i) ui.bak_p[i] = kp[i];
-        for (int i = 0; i < VS_NMPARAM; ++i) ui.bak_m[i] = s->mparam[i];
-        ui.poss_next = now;
-    } else if (!on && ui.possessed) {                     /* exactly as it was */
-        for (int i = 0; i < VS_TRACKS * VS_NPARAM; ++i) kp[i] = ui.bak_p[i];
-        for (int i = 0; i < VS_NMPARAM; ++i) s->mparam[i] = ui.bak_m[i];
-        vs_engine_apply_all();
-    }
+    if (on && !ui.possessed) vs_ui_notice("POSSESSED", now, 60000);
+    else if (!on && ui.possessed) vs_ui_notice("", now, 0);
     ui.possessed = (uint8_t)on;
-}
-
-/* Once a beat: new dirt for every track, crushed bits here and there, the
- * delay running away, the reverb swelling. */
-static void possess_beat(uint32_t now)
-{
-    struct vs_state *s = vs_state();
-    for (int t = 0; t < VS_TRACKS; ++t) {
-        uint8_t *p = s->param[t];
-        uint32_t r = vs_gfx_rand();
-        p[VS_DTYPE] = (uint8_t)((r % 6u) * 22u + 11u);
-        p[VS_DRIVE] = (uint8_t)(80u + (r >> 4) % 48u);
-        p[VS_BITS] = (uint8_t)((r >> 10 & 3u) ? 0u : 40u + (r >> 12) % 60u);
-        p[VS_RATE] = (uint8_t)((r >> 18 & 3u) ? 0u : (r >> 20) % 50u);
-        if (r >> 27 & 1u) p[VS_DLY] = 100;
-        p[VS_VRB] = (uint8_t)(60u + (r >> 28) * 4u);
-    }
-    uint8_t *m = s->mparam;
-    uint32_t r = vs_gfx_rand();
-    m[VS_M_DLFDBK] = 127; m[VS_M_DLDIRT] = 110; m[VS_M_DLTIME] = (uint8_t)((r % 12u) * 11u + 5u);
-    m[VS_M_RVSIZE] = 127; m[VS_M_RVRET] = 120; m[VS_M_RVGATE] = 0;
-    m[VS_M_CHDEPTH] = 127; m[VS_M_CHRATE] = (uint8_t)((r >> 8) % 128u);
-    vs_engine_apply_all();
-    vs_ui_notice("POSSESSED", now, 700);
 }
 
 /* ---------------- FILES page ---------------- */
@@ -365,10 +334,10 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (press & (1u << VS_B_LFO)) { ui.lfo_at = now; ui.lfo_used = 0; }
     if (held & (1u << VS_B_LFO)) {
         if (!ui.lfo_used && !ui.possessed && now - ui.lfo_at >= 220u) possess(1, now);
-    } else possess(0, now);
-    if (ui.possessed && (int32_t)(now - ui.poss_next) >= 0) {
-        possess_beat(now);
-        ui.poss_next = now + 60000u / st->mparam[VS_M_TEMPO];
+    } else {
+        if ((release & (1u << VS_B_LFO)) && !ui.lfo_used && !ui.possessed)   /* a tap: SENDS */
+            ui.view = ui.view == VIEW_SENDS ? VIEW_SEQ : VIEW_SENDS;
+        possess(0, now);
     }
     if (ui.hold_key >= 0 && !(in->keys >> white_keys[ui.hold_key] & 1u)) {
         if (ui.hold_was_on && !ui.hold_edit) pat()->steps[ui.hold_track][ui.hold_step] &= VS_STEP_NOTE;
@@ -403,7 +372,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (in->keys >> black_keys[8] & 1u) perf |= VS_PERF_FILL;
     if (in->keys >> black_keys[9] & 1u) perf |= VS_PERF_STUTTER;
     if (in->keys >> black_keys[10] & 1u) perf |= VS_PERF_BLAST;
-    vs_perf(perf | (ui.possessed ? VS_PERF_BLAST : 0u));
+    vs_perf(perf | (ui.possessed ? VS_PERF_STUTTER | VS_PERF_GLITCH : 0u));
     if (perf == 7u && ui.perf != 7u) ui.seam_until = now + 2500u;   /* easter egg */
     ui.perf = perf;
 
@@ -411,6 +380,14 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     for (int i = 0; i < 16; ++i) {
         if (!(kpress >> white_keys[i] & 1u)) continue;
         if (ui.view == VIEW_FILE) { if (i < 4) file_action(i, now); }
+        else if (ui.view == VIEW_SENDS && !held) {             /* keys 1-8: that track to the FX, or not */
+            if (i < VS_TRACKS) {
+                int on = !(st->fx_on >> i & 1u);
+                vs_fx_route((unsigned)i, on);
+                char b[16]; scopy(b, vs_track_name((unsigned)i), sizeof b); scat(b, on ? " FX ON" : " FX OFF", sizeof b);
+                vs_ui_notice(b, now, 900);
+            }
+        }
         else if (ui.view == VIEW_USHER && !(held & (1u << VS_B_HOME))) continue;   /* the room is for watching */
         else step_press(i, held, now);
     }
@@ -454,11 +431,18 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         int d = in->enc[2 + k];
         if (!d) continue;
         if (d > 2 || d < -2) d *= 2;
-        if (ui.view == VIEW_SOUND) {
-            int p = ui.sound_page * 4 + k, step = param_step(p);
+        if (ui.view == VIEW_SOUND || (ui.view == VIEW_SENDS && k < 3)) {
+            int p = ui.view == VIEW_SENDS ? VS_CHO + k : ui.sound_page * 4 + k, step = param_step(p);
             int v = st->param[ui.track][p];
             v = step > 1 ? snap(v, step) + (d > 0 ? step : -step) : v + d;
             vs_param_set((unsigned)ui.track, (unsigned)p, v);
+            /* turning a send up on a track that is not routed to the FX routes it */
+            if (p >= VS_CHO && p <= VS_VRB && d > 0 && !(st->fx_on >> ui.track & 1u)) {
+                vs_fx_route((unsigned)ui.track, 1);
+                vs_ui_notice("FX ON", now, 900);
+            }
+        } else if (ui.view == VIEW_SENDS) {                    /* K4: track */
+            ui.track = (ui.track + (d > 0 ? 1 : -1) + VS_TRACKS) % VS_TRACKS;
         } else if (ui.view == VIEW_FX) {
             int p = ui.fx_page * 4 + k, step = mparam_step(p);
             int v = st->mparam[p];
@@ -895,8 +879,9 @@ static void scene_birds(uint32_t now)
     }
 }
 
-/* The man in the well: now and then he hauls himself up over the stones,
- * recites the next verse, and goes back down. Kicks jolt him upward. */
+/* The man in the well: while the pattern plays, now and then he hauls
+ * himself up over the stones, recites the next verse, and goes back down.
+ * Stop the pattern and he sinks out of sight. Kicks jolt him upward. */
 static const char *const well_verses[] = {
     "YOUR WELL\nMAGIC MAKER\nRUNS DEEP AND DARK",
     "LOWER ME\nRESPLENDENT ANGEL\nLAY ME STILL IN MY CRADLE",
@@ -911,7 +896,22 @@ static const char *const well_verses[] = {
 static void scene_well(uint32_t now)
 {
     const int wx = 196, ry = 210;
-    uint32_t t = now % WELL_CYCLE;
+    uint32_t dt = now - ui.well_last; ui.well_last = now;
+    if (dt > 200u) dt = 33u;
+    uint32_t t = ui.well_t;
+    if (vs_running()) {
+        t += dt;
+        if (t >= WELL_CYCLE) {
+            t -= WELL_CYCLE;
+            ui.well_verse = (uint8_t)((ui.well_verse + 1) % (sizeof well_verses / sizeof well_verses[0]));
+        }
+    } else {                                                     /* stopped: back down, then wait */
+        if (t < 3500u) t = 13500u + (3500u - t) * 2000u / 3500u;   /* from where he had got to */
+        else if (t < 13500u) t = 13500u;
+        t += dt;
+        if (t >= 15500u) t = 19000u;                            /* hidden; up a few seconds after PLAY */
+    }
+    ui.well_t = t;
     int e;                                                       /* how far out, 0..24 */
     if (t < 3500u) e = (int)t * 24 / 3500 - ((t / 260u) & 1u) * 2;   /* hauling, in heaves */
     else if (t < 13500u) e = 24;
@@ -929,8 +929,8 @@ static void scene_well(uint32_t now)
     vs_gfx_vline(wx - 6, hy, 10, C_S1); vs_gfx_vline(wx + 6, hy, 11, C_S1);
     vs_gfx_vline(wx - 3, hy + 1, 5, C_S1); vs_gfx_vline(wx + 4, hy + 1, 7, C_S1);
     vs_gfx_rect(wx - 2, hy + 4, 2, 2, C_BLACK); vs_gfx_rect(wx + 2, hy + 4, 2, 2, C_BLACK);
-    const char *verse = well_verses[(now / WELL_CYCLE) % (sizeof well_verses / sizeof well_verses[0])];
-    int n = t >= 3500u && t < 13500u ? (int)(t - 3500u) / 70 : -1;     /* letters said so far */
+    const char *verse = well_verses[ui.well_verse];
+    int n = t >= 3500u && t < 13500u ? (int)(t - 3500u) / 40 : -1;     /* letters said so far */
     int len = 0; while (verse[len]) ++len;
     int mouth = n >= 0 && n < len && ((now / 110u) & 1u);
     vs_gfx_rect(wx - 1, hy + 8, 4, mouth ? 3 : 1, C_BLACK);
@@ -947,18 +947,18 @@ static void scene_well(uint32_t now)
         vs_gfx_line(wx - 7, hy + 14, wx - 15, ry, C_B1); vs_gfx_rect(wx - 18, ry - 1, 5, 3, C_B1);
         vs_gfx_line(wx + 7, hy + 14, wx + 15, ry, C_B1); vs_gfx_rect(wx + 13, ry - 1, 5, 3, C_B1);
     }
-    if (n >= 0) {                                                /* the verse, letter by letter */
+    if (n >= 0) {          /* the verse, letter by letter, in a box like the Magic Maker's */
         int lines = 1;
         for (int k = 0; k < len; ++k) lines += verse[k] == '\n';
-        int bh = lines * 10 + 4, by = 214 - bh, bx = 8;
-        vs_gfx_rect(bx, by, 162, bh, C_BLACK);
-        vs_gfx_frame(bx, by, 162, bh, C_TEAR2);
-        vs_gfx_line(bx + 162, by + bh / 2, wx - 7, hy + 6, C_TEAR2);
+        int bh = lines * 11 + 6, by = 219 - bh, bx = 8;
+        vs_gfx_rect(bx, by, 164, bh, C_BLACK);
+        vs_gfx_frame(bx, by, 164, bh, C_V4);
+        vs_gfx_line(bx + 164, by + bh / 2, wx - 7, hy + 6, C_V4);
         char b[28]; int k = 0, bl = 0, ln = 0;
         for (; k <= len; ++k) {
             if (k == len || verse[k] == '\n' || k >= n) {
                 b[bl] = 0;
-                vs_gfx_text(bx + 4, by + 3 + ln * 10, b, C_FLASH, 1);
+                vs_gfx_text_center(bx + 82, by + 4 + ln * 11, b, C_B3, 1);
                 if (k >= n || k == len) break;
                 bl = 0; ++ln;
             } else if (bl < 27) b[bl++] = verse[k];
@@ -1220,6 +1220,30 @@ static void draw_faders(uint32_t now, int mix)
     footer(now, mix ? "K1-K4 LEVEL  TRACK: BANK" : "K1-K4 BASS  TRACK: BANK");
 }
 
+/* SENDS (LFO tap): which tracks reach the FX, and how much of each goes in. */
+static void draw_sends(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    vs_gfx_text(CX0 + 4, 24, "SENDS", C_B4, 2);
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width("FX ROUTING", 1), 30, "FX ROUTING", C_RED, 1);
+    for (int t = 0; t < VS_TRACKS; ++t) {
+        int x = CX0 + 4 + t * 26, sel = t == ui.track, on = s->fx_on >> t & 1;
+        if (sel) vs_gfx_rect(x - 2, 46, 25, 154, C_V2);
+        vs_gfx_text(x, 50, vs_track_name((unsigned)t), sel ? C_FLASH : C_B3, 1);
+        vs_gfx_rect(x, 62, 21, 11, on ? C_RED : C_BLACK);
+        vs_gfx_frame(x, 62, 21, 11, on ? C_RED : C_V4);
+        vs_gfx_text_center(x + 11, 64, on ? "ON" : "OFF", on ? C_FLASH : C_V6, 1);
+        for (int e = 0; e < 3; ++e) {                          /* chorus, delay, reverb */
+            int bx = x + 1 + e * 7, v = s->param[t][VS_CHO + e], h = v * 96 / 127;
+            vs_gfx_rect(bx, 80, 5, 96, C_BLACK);
+            if (h) vs_gfx_rect(bx, 176 - h, 5, h, on ? (e == 0 ? C_TEAR2 : e == 1 ? C_B3 : C_RED) : C_V4);
+            char l[2] = { "CDR"[e], 0 };
+            vs_gfx_text(bx, 180, l, sel ? C_B4 : C_V7, 1);
+        }
+    }
+    footer(now, "KEYS 1-8 ON/OFF  K1-3 C D R");
+}
+
 static void draw_glo(uint32_t now)
 {
     struct vs_state *s = vs_state();
@@ -1327,13 +1351,14 @@ void vs_ui_draw(uint32_t now)
     case VIEW_FILE: draw_files(now); break;
     case VIEW_BASS: draw_faders(now, 0); break;
     case VIEW_MIX: draw_faders(now, 1); break;
+    case VIEW_SENDS: draw_sends(now); break;
     case VIEW_USHER: draw_room(now); break;
     default: draw_glo(now); break;
     }
     if (ui.view != VIEW_USHER) tear(24, 190);
     if (ui.possessed) {
-        vs_crt_state.shake = (int)(vs_gfx_rand() % 7u) - 3;
-        if ((vs_gfx_rand() & 7u) == 0) vs_crt_state.invert ^= 1;
+        vs_crt_state.shake = (vs_gfx_rand() & 3u) ? 0 : (int)(vs_gfx_rand() % 5u) - 2;
+        if ((vs_gfx_rand() & 31u) == 0) vs_crt_state.invert ^= 1;
     }
 }
 
@@ -1350,7 +1375,7 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_HOME] = ui.view == VIEW_USHER;
     out[VS_B_SCL] = ui.view == VIEW_BASS;
     out[VS_B_ARP] = ui.view == VIEW_MIX;
-    out[VS_B_LFO] = ui.possessed && (ui.frame & 2u);
+    out[VS_B_LFO] = ui.possessed ? (ui.frame & 2u) != 0 : ui.view == VIEW_SENDS;
     struct vs_pattern *p = pat();
     unsigned pos = vs_track_position((unsigned)ui.track);
     for (int i = 0; i < 16; ++i) {
