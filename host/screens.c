@@ -116,12 +116,14 @@ int main(void)
     in.keys = 1u << 5; step(); vs_ui_update(&in, now);                      /* track 3 (BASS) */
     in.keys = 0; step();
     in.keys = 1u << 14; step();                                             /* white key 9: step 9 */
-    in.enc[2] = 3; step(); in.enc[2] = 1; step(); in.enc[2] = 1; step(); dump("note_edit");
+    in.enc[5] = 3; step(); in.enc[5] = 1; step(); in.enc[5] = 1; step();
+    in.enc[2] = 8; step(); in.enc[2] = 0; dump("note_edit");      /* K1 on SEQ: lock DRIVE */
     in.keys = 0; step();
     {   struct vs_pattern *pp = &vs_state()->pattern[vs_state()->current];
         int found = 0;
         for (int k = 0; k < 64; ++k) if ((pp->steps[2][k] & VS_STEP_ON) && (pp->steps[2][k] >> 4) >= 3) found = 1;
         if (!found) { printf("FAIL: held step note edit\n"); return 1; } }
+    if (vs_lock_count(vs_state()->current) != 1) { printf("FAIL: K1 on a held step locks DRIVE\n"); return 1; }
     /* LFO held alone: Possession, then everything exactly as it was */
     {   static uint8_t before[8 * VS_NPARAM]; uint8_t mb[VS_NMPARAM];
         memcpy(before, vs_state()->param, sizeof before); memcpy(mb, vs_state()->mparam, sizeof mb);

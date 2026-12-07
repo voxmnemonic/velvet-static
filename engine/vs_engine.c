@@ -129,10 +129,20 @@ struct vs_voice {
     uint32_t drive_boost, pitch_mul;                               /* Q16 */
     int crush_n, gate_left, hold_left;
     int ratchet_left, ratchet_every, ratchet_count, ratchet_vel, note;
+    const struct vs_coef *vc;                                      /* the sound this hit plays with */
 };
 
 static struct vs_state st;
 static struct vs_coef coef[VS_TRACKS];
+/* Parameter locks: the control loop computes the sound of the next locked
+ * steps into a few shared buffers ahead of time; the step that matches plays
+ * with it. Nothing is computed in the audio interrupt. */
+#define LOCK_BUFS 4
+static struct vs_coef lock_coef[LOCK_BUFS];
+static volatile uint32_t lock_tick[VS_TRACKS];
+static volatile int8_t lock_buf[VS_TRACKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static volatile uint8_t lock_pat[VS_TRACKS];
+static const struct vs_coef *next_coef;               /* audio side: set just before voice_trigger */
 static struct vs_voice voice[VS_TRACKS];
 
 /* Master derived values */
@@ -286,10 +296,8 @@ static const uint32_t note_q16[16] VS_AUDIO_DATA = {
     147123, 155872, 174960, 196386, 208064, 233544, 262144, 294247 };
 static int tune_semi(int v) { return (v * 84 + 63) / 127; }
 
-static void recompute_track(unsigned t)
+static void compute_coef(struct vs_coef *c, const uint8_t *p, unsigned t)
 {
-    const uint8_t *p = st.param[t];
-    struct vs_coef *c = &coef[t];
     {   int sm = tune_semi(p[VS_TUNE]);
         c->freq_inc = (uint32_t)(((uint64_t)(2006434u << (sm / 12)) * semi_q15[sm % 12]) >> 15);   }
     c->amul = tab_dec_d_q30[p[VS_DECAY]];
@@ -341,6 +349,79 @@ static void recompute_track(unsigned t)
     int g = p[VS_GATE];
     c->gate = g ? 441 + g * g * 26460 / 16129 : 0;
     c->bass = st.bass[t] * st.bass[t] * 3120;             /* up to 3.0: about +12 dB */
+}
+
+static void recompute_track(unsigned t) { compute_coef(&coef[t], st.param[t], t); lock_buf[t] = -1; }
+
+/* ---- parameter locks (control context) ---- */
+int vs_lock_get(unsigned pat, unsigned s, unsigned t, unsigned p)
+{
+    const struct vs_lock *l = st.lock[pat % VS_PATTERNS];
+    for (unsigned i = 0; i < VS_LOCKS; ++i)
+        if (l[i].step == s && l[i].track == t && l[i].param == p) return l[i].value;
+    return -1;
+}
+
+int vs_lock_set(unsigned pat, unsigned s, unsigned t, unsigned p, int v)
+{
+    struct vs_lock *l = st.lock[pat % VS_PATTERNS], *free_slot = 0;
+    v = v < 0 ? 0 : (v > 127 ? 127 : v);
+    for (unsigned i = 0; i < VS_LOCKS; ++i) {
+        if (l[i].step == s && l[i].track == t && l[i].param == p) { l[i].value = (uint8_t)v; lock_buf[t] = -1; return 0; }
+        if (l[i].step == 0xff && !free_slot) free_slot = &l[i];
+    }
+    if (!free_slot) return -1;
+    free_slot->track = (uint8_t)t; free_slot->param = (uint8_t)p; free_slot->value = (uint8_t)v;
+    free_slot->step = (uint8_t)s;
+    lock_buf[t] = -1;
+    return 0;
+}
+
+unsigned vs_lock_clear(unsigned pat, unsigned s, unsigned t)
+{
+    struct vs_lock *l = st.lock[pat % VS_PATTERNS];
+    unsigned n = 0;
+    for (unsigned i = 0; i < VS_LOCKS; ++i)
+        if (l[i].step != 0xff && l[i].track == t && (s == 0xff || l[i].step == s)) { l[i].step = 0xff; ++n; }
+    if (t < VS_TRACKS) lock_buf[t] = -1;
+    return n;
+}
+
+unsigned vs_lock_count(unsigned pat)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < VS_LOCKS; ++i) n += st.lock[pat % VS_PATTERNS][i].step != 0xff;
+    return n;
+}
+
+void vs_locks_prepare(void)
+{
+    static unsigned rr;
+    uint32_t T = running ? tick : 0;                        /* the next step to play */
+    unsigned pi = (pattern_pending != 0xff && (T & 15u) == 0) ? pattern_pending : st.current;
+    const struct vs_pattern *p = &st.pattern[pi];
+    const struct vs_lock *l = st.lock[pi];
+    for (unsigned t = 0; t < VS_TRACKS; ++t) {
+        if (lock_buf[t] >= 0 && lock_tick[t] == T && lock_pat[t] == pi) continue;   /* ready */
+        unsigned len = p->length[t]; if (!len || len > VS_MAX_STEPS) len = 16;
+        unsigned pos = (unsigned)(T % len);
+        uint8_t pv[VS_NPARAM]; int any = 0;
+        for (unsigned k = 0; k < VS_NPARAM; ++k) pv[k] = st.param[t][k];
+        for (unsigned i = 0; i < VS_LOCKS; ++i)
+            if (l[i].step == pos && l[i].track == t && l[i].param < VS_NPARAM) { pv[l[i].param] = l[i].value; any = 1; }
+        lock_buf[t] = -1;
+        if (!any || !(p->steps[t][pos] & VS_STEP_ON)) continue;
+        unsigned busy = 0;                                  /* buffers other tracks are waiting on */
+        for (unsigned u = 0; u < VS_TRACKS; ++u)
+            if (u != t && lock_buf[u] >= 0 && lock_tick[u] == T) busy |= 1u << lock_buf[u];
+        int b = -1;
+        for (unsigned k = 0; k < LOCK_BUFS && b < 0; ++k) { unsigned c = (rr + k) % LOCK_BUFS; if (!(busy >> c & 1u)) b = (int)c; }
+        if (b < 0) continue;                                /* more locked tracks than buffers */
+        rr = (unsigned)b + 1u;
+        compute_coef(&lock_coef[b], pv, t);
+        lock_tick[t] = T; lock_pat[t] = (uint8_t)pi;
+        lock_buf[t] = (int8_t)b;
+    }
 }
 
 static void recompute_master(void)
@@ -490,6 +571,8 @@ void vs_engine_load_defaults(void)
     for (unsigned t = 0; t < VS_TRACKS; ++t) st.bass[t] = 0;
     st.bass[0] = 40; st.bass[5] = 30;          /* a little extra weight on kick and tom */
     st.fx_on = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7);   /* SNAR TOM PLCK STMP to the FX */
+    for (unsigned q = 0; q < VS_PATTERNS; ++q)
+        for (unsigned i = 0; i < VS_LOCKS; ++i) st.lock[q][i].step = 0xff;
     load_demo();
 }
 
@@ -632,7 +715,9 @@ VS_INLINE int32_t white(void)                       /* Q24, -1..1 */
 VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned note)
 {
     struct vs_voice *v = &voice[t];
-    const struct vs_coef *c = &coef[t];
+    const struct vs_coef *c = next_coef ? next_coef : &coef[t];
+    next_coef = 0;
+    v->vc = c;
     int32_t vn = (int32_t)vel * 132104;
     v->gain = Q24 - MULQ(c->accent, Q24 - vn, 24);
     v->drive_boost = accent_step ? 65536u + (uint32_t)(MULQ(c->accent, K_Q24(0.6), 24) >> 8) : 65536u;
@@ -692,6 +777,8 @@ VS_INLINE void step_tick(void)
         unsigned vel = acc ? 127 : 96;
         int n = (int)((s >> 2) & 3u) + 1;
         if (((perf & VS_PERF_FILL) || (gl >> 9 & 7u) == 1u) && n < 4) n = n * 2 > 4 ? 4 : n * 2;
+        if (!stutter_on && lock_buf[t] >= 0 && lock_tick[t] == tick && lock_pat[t] == st.current)
+            next_coef = &lock_coef[lock_buf[t]];
         voice_trigger(t, vel, acc, s >> 4);
         struct vs_voice *v = &voice[t];
         v->pitch_mul = (uint32_t)(((uint64_t)v->pitch_mul * slip) >> 16);
@@ -794,14 +881,15 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
         int32_t dry_l = 0, dry_r = 0, cho_in = 0, dly_in = 0, vrb_in = 0;
         for (unsigned t = 0; t < VS_TRACKS; ++t) {
             struct vs_voice *v = &voice[t];
-            const struct vs_coef *c = &coef[t];
             if (v->ratchet_left > 0 && --v->ratchet_count <= 0) {
+                next_coef = v->vc;                          /* rolls keep the step's locks */
                 voice_trigger(t, (unsigned)v->ratchet_vel, 0, (unsigned)v->note);
                 --v->ratchet_left; v->ratchet_count = v->ratchet_every;
             }
             if (v->amp < ENV_FLOOR && v->nz_env < ENV_FLOOR && iabs(v->click) < CLICK_FLOOR) {
                 v->amp = v->nz_env = v->click = 0; continue;
             }
+            const struct vs_coef *c = v->vc ? v->vc : &coef[t];
             /* pitch */
             int32_t pe = v->penv;
             if (c->snap) {                                   /* SNAP: faster initial drop */
@@ -1084,9 +1172,12 @@ const char *vs_track_name(unsigned t) { return t < VS_TRACKS ? track_names[t] : 
 const char *vs_dist_name(unsigned type) { return type < VS_NDIST ? dist_text[type] : ""; }
 unsigned vs_dist_type(int t) { return t < 0 ? (unsigned)m.d.type : (unsigned)coef[t < VS_TRACKS ? t : 0].d.type; }
 
-void vs_param_format(unsigned t, unsigned p, char out[8])
+void vs_param_format(unsigned t, unsigned p, char out[8]) { vs_value_format(t, p, st.param[t][p], out); }
+
+void vs_value_format(unsigned t, unsigned p, int v, char out[8])
 {
-    int v = st.param[t][p];
+    if (v < 0) v = 0;
+    if (v > 127) v = 127;
     switch (p) {
     case VS_TUNE: vs_note_name(t, 0, out); break;
     case VS_PDEC: put_ms(out, disp_pdec_ms[v]); break;
@@ -1155,6 +1246,12 @@ int vs_state_valid(const struct vs_state *s)
     if (s->current >= VS_PATTERNS) return 0;
     if (s->slot >= VS_SLOTS && s->slot != 0xff) return 0;
     for (unsigned t = 0; t < VS_TRACKS; ++t) if (s->bass[t] > 127) return 0;
+    for (unsigned q = 0; q < VS_PATTERNS; ++q)
+        for (unsigned i = 0; i < VS_LOCKS; ++i) {
+            const struct vs_lock *l = &s->lock[q][i];
+            if (l->step != 0xff && (l->step >= VS_MAX_STEPS || l->track >= VS_TRACKS ||
+                                    l->param >= VS_NPARAM || l->value > 127)) return 0;
+        }
     for (unsigned i = 0; i < VS_NAME_LEN; ++i)
         if (s->name[i] < 0x20 || s->name[i] > 0x5f) return 0;
     for (unsigned i = 0; i < VS_PATTERNS; ++i)

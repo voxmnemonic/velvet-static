@@ -160,6 +160,11 @@ static void step_press(int i, uint32_t held, uint32_t now)
 {
     struct vs_pattern *p = pat();
     int t = ui.track, s = ui.step_page * 16 + i;
+    if (held & (1u << VS_B_EDIT)) {           /* EDIT + key: clear the step's locks */
+        unsigned n = vs_lock_clear(vs_state()->current, (unsigned)s, (unsigned)t);
+        vs_ui_notice(n ? "LOCKS CLEARED" : "NO LOCKS ON STEP", now, 900);
+        return;
+    }
     if (held & (1u << VS_B_HOME)) {           /* HOME + key: pattern */
         vs_pattern_select((unsigned)i);
         char b[24]; scopy(b, vs_running() ? "QUEUED PATTERN " : "PATTERN ", sizeof b);
@@ -319,6 +324,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     if (press & (1u << VS_B_OCT_DOWN)) {
         if (held & (1u << VS_B_EDIT)) {
             for (int s = 0; s < VS_MAX_STEPS; ++s) pat()->steps[ui.track][s] = 0;
+            vs_lock_clear(st->current, 0xff, (unsigned)ui.track);
             vs_ui_notice("TRACK CLEARED", now, 1000);
         } else if (ui.step_page > 0) --ui.step_page;
     }
@@ -326,6 +332,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         if (held & (1u << VS_B_EDIT)) {
             int next = (st->current + 1) % VS_PATTERNS;
             st->pattern[next] = st->pattern[st->current];
+            for (int i = 0; i < VS_LOCKS; ++i) st->lock[next][i] = st->lock[st->current][i];
             char b[24]; scopy(b, "COPIED TO ", sizeof b); char n[4]; sint(n, next + 1, 2); scat(b, n, sizeof b);
             vs_ui_notice(b, now, 1100);
         } else if (ui.step_page < 3) ++ui.step_page;
@@ -412,19 +419,41 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         else if (ui.view == VIEW_FX) ui.fx_page = (ui.fx_page + d + N_FX) % N_FX;
         else { ui.step_page += d; if (ui.step_page < 0) ui.step_page = 0; if (ui.step_page > 3) ui.step_page = 3; }
     }
-    if (ui.hold_key >= 0) {                       /* K1-K4 on a held step: its note */
-        int d = in->enc[2] + in->enc[3] + in->enc[4] + in->enc[5];
-        if (d) {
+    if (ui.hold_key >= 0) {        /* a held step: knobs lock that step's sound, or set its note */
+        for (int k = 0; k < 4; ++k) {
+            int d = in->enc[2 + k];
+            if (!d) continue;
+            int p = -1;                                       /* -1: the note */
+            if (ui.view == VIEW_SOUND) p = ui.sound_page * 4 + k;
+            else if (ui.view == VIEW_SEQ && k < 3) { static const uint8_t ql[3] = { VS_DRIVE, VS_DTYPE, VS_DECAY }; p = ql[k]; }
             uint8_t *sp = &pat()->steps[ui.hold_track][ui.hold_step];
-            int n = (*sp >> 4) + (d > 0 ? 1 : -1);
-            if (n < 0) n = 0;
-            if (n > 15) n = 15;
-            *sp = (uint8_t)((*sp & 0x0fu) | VS_STEP_ON | (unsigned)n << 4);
+            *sp |= VS_STEP_ON;
             ui.hold_edit = 1;
-            char b[16], nm[5]; vs_note_name((unsigned)ui.hold_track, (unsigned)n, nm);
-            scopy(b, "NOTE ", sizeof b); scat(b, nm, sizeof b);
+            char b[24], nm[8];
+            if (p < 0) {
+                int n = (*sp >> 4) + (d > 0 ? 1 : -1);
+                if (n < 0) n = 0;
+                if (n > 15) n = 15;
+                *sp = (uint8_t)((*sp & 0x0fu) | (unsigned)n << 4);
+                vs_note_name((unsigned)ui.hold_track, (unsigned)n, nm);
+                scopy(b, "NOTE ", sizeof b); scat(b, nm, sizeof b);
+                if (!vs_running()) vs_trigger_note((unsigned)ui.hold_track, 100, (unsigned)n);
+            } else {
+                if (d > 2 || d < -2) d *= 2;
+                int v = vs_lock_get(st->current, (unsigned)ui.hold_step, (unsigned)ui.hold_track, (unsigned)p);
+                if (v < 0) v = st->param[ui.hold_track][p];
+                int stp = param_step(p);
+                v = stp > 1 ? snap(v, stp) + (d > 0 ? stp : -stp) : v + d;
+                v = v < 0 ? 0 : (v > 127 ? 127 : v);
+                if (vs_lock_set(st->current, (unsigned)ui.hold_step, (unsigned)ui.hold_track, (unsigned)p, v) < 0) {
+                    vs_ui_notice("LOCKS FULL (16)", now, 1200);
+                    continue;
+                }
+                vs_value_format((unsigned)ui.hold_track, (unsigned)p, v, nm);
+                scopy(b, "LOCK ", sizeof b); scat(b, vs_param_name((unsigned)p), sizeof b);
+                scat(b, " ", sizeof b); scat(b, nm, sizeof b);
+            }
             vs_ui_notice(b, now, 900);
-            if (!vs_running()) vs_trigger_note((unsigned)ui.hold_track, 100, (unsigned)n);
         }
     } else
     for (int k = 0; k < 4; ++k) {
@@ -462,6 +491,8 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
             vs_param_set((unsigned)ui.track, (unsigned)p, v);
         }
     }
+
+    vs_locks_prepare();
 
     /* The MASTER knob is hardware volume (SDK output level, set by the
      * platform each loop); OUT on the FX OUTPUT page trims the engine. */
@@ -950,15 +981,16 @@ static void scene_well(uint32_t now)
     if (n >= 0) {          /* the verse, letter by letter, in a box like the Magic Maker's */
         int lines = 1;
         for (int k = 0; k < len; ++k) lines += verse[k] == '\n';
-        int bh = lines * 11 + 6, by = 219 - bh, bx = 8;
-        vs_gfx_rect(bx, by, 164, bh, C_BLACK);
-        vs_gfx_frame(bx, by, 164, bh, C_V4);
-        vs_gfx_line(bx + 164, by + bh / 2, wx - 7, hy + 6, C_V4);
+        const int bx = CX0 + 10, bw = CX1 - CX0 - 20, by = 138;   /* where the Magic Maker's box sits */
+        int bh = lines * 11 + 6;
+        vs_gfx_rect(bx, by, bw, bh, C_BLACK);
+        vs_gfx_frame(bx, by, bw, bh, C_V4);
+        vs_gfx_line(wx, by + bh, wx, hy - 3, C_V4);
         char b[28]; int k = 0, bl = 0, ln = 0;
         for (; k <= len; ++k) {
             if (k == len || verse[k] == '\n' || k >= n) {
                 b[bl] = 0;
-                vs_gfx_text_center(bx + 82, by + 4 + ln * 11, b, C_B3, 1);
+                vs_gfx_text_center(bx + bw / 2, by + 4 + ln * 11, b, C_B3, 1);
                 if (k >= n || k == len) break;
                 bl = 0; ++ln;
             } else if (bl < 27) b[bl++] = verse[k];
@@ -980,25 +1012,7 @@ static void draw_room(uint32_t now)
     (void)bx; (void)by;
     scene_usher(now, VS_W / 2 + 14, 30);
     scene_birds(now);
-    /* what the Usher says */
-    int speaking;
-    const char *say = usher_say(now, &speaking);
-    static const char *shown; static uint32_t shown_at;
-    if (say != shown) { shown = say; shown_at = now; }
-    int reveal = (int)((now - shown_at) / 40u), ty = 142, n = 0, li = 0;
-    char line[26];
-    vs_gfx_rect(CX0 + 10, 138, CX1 - CX0 - 20, 38, C_BLACK);
-    vs_gfx_frame(CX0 + 10, 138, CX1 - CX0 - 20, 38, C_V4);
-    for (const char *c = say;; ++c) {
-        int end = *c == '\n' || *c == 0 || li == 24;
-        if (end || n >= reveal) {
-            line[li] = 0;
-            vs_gfx_text_center(VS_W / 2, ty, line, C_B3, 1);
-            if (!*c || n >= reveal) break;
-            ty += 11; li = 0; continue;
-        }
-        line[li++] = *c; ++n;
-    }
+    /* the Magic Maker keeps quiet in here: the man in the well does the talking */
     scene_well(now);
     header(now);
     vs_crt_state.shake = kick > 200 ? (int)(vs_gfx_rand() % 5u) - 2 : 0;
@@ -1030,6 +1044,11 @@ static void draw_seq(uint32_t now)
         int a = (int)vs_track_activity(t) * 10 / 255;
         if (a) vs_gfx_rect(gx - 5, y + 10 - a, 2, a, t == ui.track ? C_RED : C_V7);
         unsigned pos = vs_track_position(t);
+        uint64_t locked = 0;
+        for (int k = 0; k < VS_LOCKS; ++k) {
+            const struct vs_lock *l = &vs_state()->lock[vs_state()->current][k];
+            if (l->step < VS_MAX_STEPS && l->track == t) locked |= (uint64_t)1 << l->step;
+        }
         for (int i = 0; i < 16; ++i) {
             int st = ui.step_page * 16 + i, x = gx + i * cw;
             if (st >= len) { vs_gfx_pixel(x + 4, y + 5, C_V2); continue; }
@@ -1043,6 +1062,7 @@ static void draw_seq(uint32_t now)
                 int r = (int)((v >> 2) & 3u);
                 for (int k = 0; k < r; ++k) vs_gfx_hline(x + 2, y + 2 + k * 2, cw - 6, C_BLACK);
                 if (v >> 4) vs_gfx_rect(x + cw - 4, y + 8 - (v >> 5), 2, 1 + (v >> 5), C_BLACK);   /* note height */
+                if (locked >> st & 1u) vs_gfx_rect(x + 1, y + rh - 8, 3, 3, C_TEAR2);             /* locks */
             } else {
                 vs_gfx_frame(x, y, cw - 2, rh - 4, (i & 3) == 0 ? C_V5 : C_V3);
                 if (head) vs_gfx_rect(x + 1, y + 1, cw - 4, rh - 6, C_V7);
@@ -1122,12 +1142,17 @@ static void draw_sound(uint32_t now)
     page_dots(CX1 - 4 - N_SOUND * 7, 44, N_SOUND, ui.sound_page);
     for (int k = 0; k < 4; ++k) {
         int p = ui.sound_page * 4 + k;
-        char v[8]; vs_param_format((unsigned)ui.track, (unsigned)p, v);
-        dial(CX0 + 27 + k * 53, 88, vs_param_name((unsigned)p), v, s->param[ui.track][p], 127);
+        int val = s->param[ui.track][p];
+        if (ui.hold_key >= 0 && ui.hold_track == ui.track) {
+            int lv = vs_lock_get(s->current, (unsigned)ui.hold_step, (unsigned)ui.track, (unsigned)p);
+            if (lv >= 0) val = lv;
+        }
+        char v[8]; vs_value_format((unsigned)ui.track, (unsigned)p, val, v);
+        dial(CX0 + 27 + k * 53, 88, vs_param_name((unsigned)p), v, val, 127);
     }
     if (ui.sound_page == 5 || ui.sound_page == 6) curve_box(ui.track, 138, 78);
     else scope_box(138, 78);
-    footer(now, "ENV: NEXT PAGE  K1-K4 EDIT");
+    footer(now, ui.hold_key >= 0 ? "K1-K4: LOCK THIS STEP" : "ENV: NEXT PAGE  K1-K4 EDIT");
 }
 
 static void draw_fx(uint32_t now)

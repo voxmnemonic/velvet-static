@@ -125,6 +125,24 @@ int main(void)
         memcpy(part + at, &h5, sizeof h5); memcpy(part + at + sizeof h5, &old, VS_STATE_V5_BYTES);
         st->fx_on = 0;
         CHECK(project_load(6) == 0 && st->param[0][VS_TUNE] == 66 && st->bass[2] == 50 && st->fx_on == 0xff, "v5 slot loads");
+        CHECK(vs_lock_count(0) == 0 && vs_lock_count(15) == 0, "v5 slot: no locks");
+    }
+    /* a v6 project (routing, no locks), then locks round-trip in a v7 save */
+    {
+        struct vs_header h6 = { VS_PMAGIC, 6u, 0, (uint32_t)VS_STATE_V6_BYTES, 0 };
+        struct vs_state old = *st; old.fx_on = 0x21; old.slot = 7;
+        h6.crc = vs_crc32(&old, VS_STATE_V6_BYTES);
+        uint32_t at = VS_PROJ_BASE + 7u * VS_SLOT_BYTES;
+        memset(part + at, 0xff, VS_SLOT_BYTES);
+        memcpy(part + at, &h6, sizeof h6); memcpy(part + at + sizeof h6, &old, VS_STATE_V6_BYTES);
+        vs_lock_set(0, 3, 1, VS_DRIVE, 99);
+        CHECK(project_load(7) == 0 && st->fx_on == 0x21 && vs_lock_count(0) == 0, "v6 slot loads, no locks");
+        CHECK(vs_lock_set(2, 5, 0, VS_DRIVE, 120) == 0 && vs_lock_set(2, 5, 0, VS_DTYPE, 40) == 0, "set locks");
+        CHECK(project_save(8) == 0, "save with locks");
+        vs_lock_clear(2, 0xff, 0);
+        CHECK(project_load(8) == 0 && vs_lock_get(2, 5, 0, VS_DRIVE) == 120 && vs_lock_get(2, 5, 0, VS_DTYPE) == 40, "locks round-trip");
+        for (int i = 0; i < VS_LOCKS - 2; ++i) vs_lock_set(2, (unsigned)(10 + i), 3, VS_DRIVE, i);
+        CHECK(vs_lock_set(2, 60, 3, VS_DRIVE, 1) == -1, "pool full reported");
     }
     /* MIDI routing */
     vs_device_midi((const uint8_t[]){0xfa}, 1);

@@ -60,6 +60,11 @@ enum vs_noise { VS_N_WHITE, VS_N_METAL, VS_N_RING, VS_NNOISE };
 #define VS_STEP_RATCHET 0x0cu   /* (flags>>2)&3 -> 1..4 hits */
 #define VS_STEP_NOTE    0xf0u   /* flags>>4: scale degree 0..15 above TUNE (minor) */
 
+/* A parameter lock: one sound parameter of one track, set for one step.
+ * step 0xff = unused. Each pattern has a pool of VS_LOCKS. */
+#define VS_LOCKS 16
+struct vs_lock { uint8_t step, track, param, value; };
+
 struct vs_pattern {
     uint8_t steps[VS_TRACKS][VS_MAX_STEPS];
     uint8_t length[VS_TRACKS];     /* 1..64 */
@@ -75,10 +80,12 @@ struct vs_state {
     char name[12];                 /* project name, A-Z 0-9 space - # (no terminator) */
     uint8_t slot;                  /* project slot it was last saved to/loaded from, 0xff none */
     uint8_t bass[VS_TRACKS];       /* low-end boost per track, 0..127 (added in v5) */
-    uint8_t fx_on;                 /* bit per track: its sends reach the FX (added in v6: keep last) */
+    uint8_t fx_on;                 /* bit per track: its sends reach the FX (added in v6) */
+    struct vs_lock lock[VS_PATTERNS][VS_LOCKS];   /* parameter locks (added in v7: keep last) */
 };
-/* Older saves are this struct cut short: v5 has no fx_on, v4 no bass[] either. */
-#define VS_STATE_V5_BYTES (sizeof(struct vs_state) - 1)
+/* Older saves are this struct cut short: v6 has no locks, v5 no fx_on, v4 no bass[]. */
+#define VS_STATE_V6_BYTES (sizeof(struct vs_state) - sizeof(struct vs_lock) * VS_PATTERNS * VS_LOCKS)
+#define VS_STATE_V5_BYTES (VS_STATE_V6_BYTES - 1)
 #define VS_STATE_V4_BYTES (VS_STATE_V5_BYTES - VS_TRACKS)
 #define VS_SLOTS 16
 #define VS_NAME_LEN 12
@@ -95,7 +102,16 @@ void vs_engine_apply_all(void);                    /* after loading a state */
 /* --- Control-context edits (UI / MIDI task) --- */
 void vs_param_set(unsigned track, unsigned p, int value);
 void vs_bass_set(unsigned track, int value);
-void vs_fx_route(unsigned track, int on);       /* the track's sends reach the FX or not */   /* 0..127: 0 = flat, 127 = about +12 dB below 120 Hz */
+void vs_fx_route(unsigned track, int on);       /* the track's sends reach the FX or not */
+/* Parameter locks (control context). get: the value or -1. set: 0, or -1 when the
+ * pattern's pool is full. clear: step 0xff = every step; returns how many went. */
+int vs_lock_get(unsigned pattern, unsigned step, unsigned track, unsigned param);
+int vs_lock_set(unsigned pattern, unsigned step, unsigned track, unsigned param, int value);
+unsigned vs_lock_clear(unsigned pattern, unsigned step, unsigned track);
+unsigned vs_lock_count(unsigned pattern);
+/* Call often from the control loop: readies the sound for the next locked steps. */
+void vs_locks_prepare(void);
+void vs_value_format(unsigned track, unsigned p, int value, char out[8]);   /* 0..127: 0 = flat, 127 = about +12 dB below 120 Hz */
 void vs_mparam_set(unsigned p, int value);
 void vs_trigger(unsigned track, unsigned velocity);   /* panel task, queued, 1..127 */
 void vs_trigger_midi(unsigned track, unsigned velocity); /* MIDI task, separate queue */

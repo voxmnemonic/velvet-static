@@ -76,7 +76,7 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. While the pattern plays, every 22 seconds a man hauls himself out of the well, recites the next verse of his song (seven verses, in turn), and sinks back down; stop and he sinks out of sight; kicks jolt him upward. HOME or SEQ goes back to the grid.
+- HOME: the Magic Maker's room, full screen and audio-reactive (he stays silent in here). Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. While the pattern plays, every 22 seconds a man hauls himself out of the well, recites the next verse of his song (seven verses, in turn), and sinks back down; stop and he sinks out of sight; kicks jolt him upward. HOME or SEQ goes back to the grid.
 - BASS (tap SCL): a low-end boost per track, flat to about +12 dB below 120 Hz. K1–K4 move four tracks at a time, the bank of the selected track (pick the other four with a track key). Tap SCL again for the grid.
 - MIXER (tap ARP): a level fader and live meter per track, K1–K4 as on BASS.
 - Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.
@@ -110,7 +110,10 @@ White keys are the 16 steps of the current page; OCT-/OCT+ page through 1–64.
 | LFO tap | SENDS page: FX routing. Keys 1–8 switch each track's sends on or off; K1–K3 set the selected track's chorus, delay and reverb sends; K4 picks the track. Turning a send up on an unrouted track routes it |
 | LFO (hold alone) | POSSESSION: a 1/16 beat repeat of the last step with hits, with slight glitches (dropouts, 1/32 rolls, semitone slips). The pattern keeps time underneath, so letting go drops back in on the beat |
 | LFO + step | Accent |
-| Hold a step + K1–K4 | Set that step's note: 16 degrees of a minor scale above the track's TUNE. A step released without a note change turns off as before |
+| Hold a step + K4 (grid) | Set that step's note: 16 degrees of a minor scale above the track's TUNE. A step released without an edit turns off as before |
+| Hold a step + K1–K3 (grid) | Parameter locks: DRIVE, TYPE, DECAY for that one step |
+| Hold a step + K1–K4 (sound page) | Parameter locks: that page's four values for that one step. Steps with locks get a blue mark; 16 locks per pattern; ratchets keep the step's locks |
+| EDIT + step | Clear that step's locks |
 | ARP + step | Cycle ratchet 1→4 |
 | SCL + step | Set track length to that step |
 | SCL tap / ARP tap | BASS page / MIXER page (a tap is a press under half a second with no step key) |
