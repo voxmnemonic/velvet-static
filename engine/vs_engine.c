@@ -327,9 +327,10 @@ static void recompute_track(unsigned t)
         c->svf_a2 = (int32_t)((g * a1) >> 16);
         c->svf_a3 = (int32_t)((g * c->svf_a2) >> 16);
     }
-    c->cho = p[VS_CHO] * p[VS_CHO] * 1040;
-    c->dly = p[VS_DLY] * p[VS_DLY] * 1040;
-    c->vrb = p[VS_VRB] * p[VS_VRB] * 1040;
+    /* sends, linear: half way = half the signal into the effect (-6 dB) */
+    c->cho = p[VS_CHO] * 132104;
+    c->dly = p[VS_DLY] * 132104;
+    c->vrb = p[VS_VRB] * 132104;
     c->duck = p[VS_DUCK] * 132104;
     c->level = p[VS_LEVEL] * p[VS_LEVEL] * 1040;
     uint32_t ph = (uint32_t)p[VS_PAN] * 8454660u;           /* 0..quarter turn */
@@ -378,18 +379,18 @@ static void recompute_master(void)
 static const uint8_t default_kit[VS_TRACKS][VS_NPARAM] = {
     /* TUN DEC PAM PDE  HLD SUB SNP RES  RAT IDX FMD FDB  NZ  NZT NZD NZC  CLK PUN ACC VAR  DRV TYP SHP BIA  BIT RTE TON MIX  CHO DLY VRB DUK  LVL PAN CHK GAT */
     {  20,  90,  72,  72,   14,  75,  60,  25,   20,  22,  50,  10,    5,   0,  20,  64,   70,  80,  64,   0,   62,  10,  40,  64,    0,   0,  95, 127,    0,   0,   6,   0,  118,  64,   0,   0 }, /* KICK */
-    {  60,  59,  30,  40,    0,   0,  40,  10,   28,  60,  45,  30,  100,   0,  71,  85,   50,  50,  64,   0,   70,  90,  40,  80,    0,   0, 110, 127,    0,  20,  75,  40,   95,  64,   0,   0 }, /* SNAR */
+    {  60,  59,  30,  40,   0,   0,  40,  10,  28,  60,  45,  30, 100,   0,  71,  85,  50,  50,  64,   0,  70,  90,  40,  80,   0,   0, 110, 127,   0,  15,  45,  40,  95,  64,   0,   0 }, /* SNAR */
     {  20,  88,   4,  30,    6,  70,   0,  70,   20,  60,  70,  40,    0,   0,  20,  64,   20,  40,  70,   0,   55,  10,  30,  70,    0,   0,  60, 127,    0,   0,   5,  70,   96,  64,   0,   0 }, /* BASS: FM bass */
     { 100,  35,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  35, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,   0,  10,  30,   64,  80,  40,   0 }, /* HATC */
     { 100,  67,   0,  10,    0,   0,   0,   0,  124, 100,  59,  60,   90,  64,  69, 115,   20,  20,  80,  15,   40, 115,   0,  64,    0,   0, 127, 127,   20,  10,  20,  30,   62,  84,  40,   0 }, /* HATO */
-    {  36,  86,  50,  62,    0,  35,  55,  25,   20,  40,  59,  20,   15,   0,  40,  50,   40,  40,  64,   0,   70,  30,  30,  64,    0,   0,  85, 127,   30,  20,  45,  30,   92,  50,   0,   0 }, /* TOM */
-    {  56,  72,   0,  10,    0,   0,   0,  30,   68,  55,  55,  10,    0,   0,  20,  64,   10,  10,  60,   0,   20,  10,   0,  64,    0,   0, 100, 127,   70,  60,  50,  30,   78,  84,   0,   0 }, /* PLCK: glass pluck */
-    {  35,  55,  50,  50,    0,  20,  70,  30,    4,  50,  30, 100,  110,   0,  59,  30,  100, 100,  64,   0,   90,  70,  90,  64,   60,  30,  80, 127,    0,  10,  80,  20,   85,  64,   0,  40 }, /* STMP */
+    {  36,  86,  50,  62,   0,  35,  55,  25,  20,  40,  59,  20,  15,   0,  40,  50,  40,  40,  64,   0,  70,  30,  30,  64,   0,   0,  85, 127,  30,  20,  30,  30,  92,  50,   0,   0 }, /* TOM */
+    {  56,  72,   0,  10,   0,   0,   0,  30,  68,  55,  55,  10,   0,   0,  20,  64,  10,  10,  60,   0,  20,  10,   0,  64,   0,   0, 100, 127,  70,  60,  45,  30,  78,  84,   0,   0 }, /* PLCK: glass pluck */
+    {  35,  55,  50,  50,   0,  20,  70,  30,   4,  50,  30, 100, 110,   0,  59,  30, 100, 100,  64,   0,  90,  70,  90,  64,  60,  30,  80, 127,   0,  10,  50,  20,  85,  64,   0,  40 }, /* STMP */
 };
 static const uint8_t default_master[VS_NMPARAM] = {
-    30, 70, 100, 90,     /* chorus */
-    80, 70, 70, 50,      /* delay: 1/8D */
-    90, 60, 50, 80,      /* reverb */
+    30, 100, 110, 110,   /* chorus */
+    80, 76, 80, 40,      /* delay: 1/8D */
+    96, 50, 0, 100,      /* reverb: ungated (GATE for the gated sound) */
     0, 10, 0, 64,        /* master dirt */
     0, 120, 127, 104,    /* output: bits, tone, mix, out */
     124, 0, 16, 0        /* tempo, swing, (length), (pattern) */
@@ -916,7 +917,7 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
         /* reverb (comb + allpass network) with optional gate */
         if (fx_rv_left > 0) {
             --fx_rv_left;
-            int32_t in = MULQ(vrb_in, K_Q24(0.12), 24);
+            int32_t in = MULQ(vrb_in, K_Q24(0.28), 24);
             for (unsigned ch = 0; ch < 2; ++ch) {
                 int32_t acc = 0;
                 for (unsigned k = 0; k < 4; ++k) {
@@ -943,7 +944,7 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
             if (m.rv_gate_hold) {
                 int32_t a = iabs(vrb_in);
                 gate_env = a > gate_env ? a : MULQ(gate_env, K_Q30(0.999), 30);
-                if (gate_env > K_Q24(0.02)) gate_timer = m.rv_gate_hold;
+                if (gate_env > K_Q24(0.004)) gate_timer = m.rv_gate_hold;
                 else if (gate_timer > 0) --gate_timer;
                 int32_t target = gate_timer > 0 ? Q24 : 0;
                 gate_gain += MULQ(target - gate_gain, target > gate_gain ? K_Q24(0.05) : K_Q24(0.004), 24);
@@ -961,8 +962,8 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
         --master_left;
 
         /* master bus */
-        int32_t L = dry_l + cl + MULQ(dl, K_Q24(0.8), 24) + rl;
-        int32_t R = dry_r + cr + MULQ(dr, K_Q24(0.8), 24) + rr;
+        int32_t L = dry_l + cl + dl + rl;
+        int32_t R = dry_r + cr + dr + rr;
         uint32_t boost = blast ? 4u * 65536u : 65536u;
         L = quantize(dirt_static(&m.d, L, boost), m.d.shift);
         R = quantize(dirt_static(&m.d, R, boost), m.d.shift);

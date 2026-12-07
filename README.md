@@ -51,7 +51,7 @@ Per-track pages (ENV button cycles them, or the PAGE encoder):
 - HIT: CLICK (noise tick), PUNCH (post-dirt transient lift), ACCENT, VARY (per-hit pitch and level wobble)
 - DIRT: DRIVE, TYPE, SHAPE, BIAS (asymmetry, with the DC offset cancelled). The screen draws the live transfer curve.
 - GRIT: BITS (16 → 2), RATE (sample-rate reduction), TONE, MIX (wet/dry for the whole dirt stage)
-- SEND: CHORUS, DELAY, REVERB, DUCK (sidechain from the kick)
+- SEND: CHORUS, DELAY, REVERB, DUCK (sidechain from the kick). These are send levels into the three shared effects on the FX pages, linear: half way sends half the signal (-6 dB). The FX pages set each effect's character and its RETURN level.
 - OUT: LEVEL, PAN, CHOKE (groups 1–3), GATE (hard cut after 10–610 ms)
 
 What SHAPE does for each distortion type:
@@ -69,7 +69,7 @@ FX pages (FX button):
 
 - CHORUS: RATE, DEPTH, WIDTH, RETURN
 - DELAY: TIME (tempo-synced 1/32 to 1/2, dotted and triplet), FDBK (can run away into its saturator), TONE, DIRT
-- REVERB: SIZE, DAMP, GATE (off or 20–420 ms gated reverb), RETURN
+- REVERB: SIZE, DAMP, GATE (off by default; turn it up for a 20–420 ms gated reverb), RETURN
 - M.DIRT: DRIVE, TYPE, SHAPE, BIAS (the same six shapers on the master bus, curve drawn live)
 - OUTPUT: BITS, TONE, MIX, OUT
 
