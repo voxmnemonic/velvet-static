@@ -100,7 +100,7 @@ int main(void)
     tick_ms(230); dump("room_b");
     tick_ms(410); dump("room_c");
     tick_ms(2200); dump("room_d");             /* the man in the well is up */
-    tick_ms(1700); dump("room_e");
+    tick_ms(5200); dump("room_e");
     /* SCL tap: BASS; ARP tap: MIXER (K1 nudges the kick) */
     press_button(VS_B_HOME); press_button(VS_B_SCL);
     in.enc[2] = 20; step(); tick_ms(300); dump("bass");

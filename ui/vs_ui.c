@@ -57,9 +57,7 @@ static struct {
     int confirm_key; uint32_t confirm_until;           /* armed double-press action */
     char slot_name[VS_SLOTS][13]; uint8_t slot_used[VS_SLOTS], slots_known;
     /* Usher scene */
-    uint8_t scene_fire_ready, snare_prev; uint32_t fire_at;
-    uint32_t throw_at; int16_t clod_tx, clod_ty; uint8_t clod_landed;          /* the pond man's throw */
-    struct { int16_t x, y; uint32_t born; } splat[5]; uint8_t splat_next;
+    uint8_t scene_fire_ready; uint32_t fire_at;
     /* SCL / ARP: a tap opens BASS / MIXER, held with a step key they edit */
     uint32_t scl_at, arp_at; uint8_t scl_used, arp_used;
     /* a held step key: K1-K4 set its note; released untouched, an on step turns off */
@@ -788,9 +786,9 @@ static const uint8_t fire_color[16] = {
 /* ---------------- The Usher's room (HOME) ----------------
  * Full-screen scene, all reacting to the music:
  *   kick  -> floor flames rise, the Usher's eyes flare, the picture shakes
- *   snare -> the bulb stutters, the man in the pond throws dirt at you
+ *   snare -> the bulb stutters
  *   hats  -> the blue birds flap harder
- *   and a man climbs out of the well now and then to say one word
+ *   and a man climbs out of the well now and then to recite a verse
  * Every figure here is original to Velvet Static. */
 static void scene_flames(uint32_t now)
 {
@@ -897,97 +895,27 @@ static void scene_birds(uint32_t now)
     }
 }
 
-/* The man in the pond: waist-deep in mud water, hurling clods at whoever is
- * watching. Throws on snare hits (and now and then anyway); the clods hit
- * the glass, splat, drip, and fade. */
-static void scene_pond(uint32_t now)
-{
-    const int px = 50, wy = 214;
-    int snare = (int)vs_track_activity(1);
-    uint32_t since = now - ui.throw_at;
-    if (since > 900u && ((snare > 180 && ui.snare_prev <= 180) || since > 3200u)) {
-        ui.throw_at = now; since = 0; ui.clod_landed = 0;
-        uint32_t r = vs_gfx_rand();
-        ui.clod_tx = (int16_t)(CX0 + 20 + (int)(r % 180u));
-        ui.clod_ty = (int16_t)(30 + (int)((r >> 8) % 150u));
-    }
-    ui.snare_prev = (uint8_t)snare;
-    /* pond */
-    for (int y = -7; y <= 7; ++y) {
-        int hw = 36 - y * y * 36 / 56;
-        vs_gfx_hline(px - hw, wy + y, hw * 2, y < 0 ? C_MUD : C_BLACK);
-    }
-    int rip = (int)((now / 120u) % 12u);
-    vs_gfx_hline(px - 12 - rip, wy - 1, 5, C_DIRT); vs_gfx_hline(px + 8 + rip, wy + 1, 5, C_DIRT);
-    /* him: torso, head, a mud-caked face */
-    vs_gfx_rect(px - 7, wy - 20, 15, 20, C_S2);
-    vs_gfx_rect(px - 7, wy - 9, 15, 9, C_MUD);
-    vs_gfx_rect(px - 4, wy - 32, 10, 12, C_B2);
-    vs_gfx_rect(px - 4, wy - 33, 10, 3, C_MUD);
-    vs_gfx_rect(px - 2, wy - 28, 2, 2, C_BLACK); vs_gfx_rect(px + 2, wy - 28, 2, 2, C_BLACK);
-    vs_gfx_pixel(px, wy - 24, C_MUD); vs_gfx_pixel(px + 3, wy - 22, C_MUD);
-    vs_gfx_hline(px - 1, wy - 23, 4, since < 400u ? C_BLACK : C_S1);   /* grimace */
-    /* left arm digs in the water */
-    vs_gfx_line(px - 7, wy - 18, px - 14, wy - 4, C_B1);
-    /* right arm: wind up, release, reach back down */
-    int hx, hy;
-    if (since < 180u) { hx = px + 6; hy = wy - 44; }
-    else if (since < 300u) { hx = px + 22; hy = wy - 28; }
-    else { hx = px + 15; hy = wy - 6; }
-    vs_gfx_line(px + 7, wy - 18, hx, hy, C_B1);
-    if (since < 180u) vs_gfx_rect(hx - 2, hy - 2, 5, 4, C_DIRT);
-    /* the clod in flight, growing as it comes at the glass */
-    if (since >= 180u && since < 560u) {
-        int t = (int)(since - 180u);
-        int cx = px + 22 + (ui.clod_tx - px - 22) * t / 380;
-        int cy = wy - 28 + (ui.clod_ty - wy + 28) * t / 380 - vs_gfx_isin(t * 128 / 380) * 30 / 127;
-        int sz = 3 + t / 26;
-        vs_gfx_rect(cx - sz / 2, cy - sz / 2, sz, sz, C_DIRT);
-        vs_gfx_rect(cx - sz / 2, cy + sz / 2 - 1, sz, 2, C_MUD);
-    } else if (since >= 560u && !ui.clod_landed) {
-        ui.clod_landed = 1;
-        ui.splat[ui.splat_next].x = ui.clod_tx; ui.splat[ui.splat_next].y = ui.clod_ty;
-        ui.splat[ui.splat_next].born = ui.throw_at + 560u ? ui.throw_at + 560u : 1u;
-        ui.splat_next = (uint8_t)((ui.splat_next + 1) % 5);
-    }
-}
+/* The man in the well: now and then he hauls himself up over the stones,
+ * recites the next verse, and goes back down. Kicks jolt him upward. */
+static const char *const well_verses[] = {
+    "YOUR WELL\nMAGIC MAKER\nRUNS DEEP AND DARK",
+    "LOWER ME\nRESPLENDENT ANGEL\nLAY ME STILL IN MY CRADLE",
+    "GRIP MIGHTILY THIS ROPE\nAND UNFIX ME FROM TIME",
+    "I SOUGHT THE FROTHING\nATOP THE CRESTING TIDE",
+    "AND I CHANTED\nI CHANTED\nDESCENT",
+    "YOUR WELL\nSEWAGE CREATOR\nRUNS DEEP AND DARK",
+    "DRAG ME\nINTO THE NIGHT\nA WORTHY CROW OF CATABASIS",
+};
+#define WELL_CYCLE 22000u
 
-/* Splats on the glass: drawn last, over everything. */
-static void scene_splats(uint32_t now)
-{
-    for (int i = 0; i < 5; ++i) {
-        uint32_t age = now - ui.splat[i].born;
-        if (!ui.splat[i].born || age > 4200u) continue;
-        int x = ui.splat[i].x, y = ui.splat[i].y;
-        uint8_t c = age < 1800u ? C_DIRT : C_MUD;
-        int dither = age > 3200u;
-        uint32_t seed = ui.splat[i].born * 2654435761u;
-        for (int k = 0; k < 9; ++k) {                       /* lumpy blob + flecks */
-            int ph = (int)((seed >> (k * 3)) & 255u) + k * 28;
-            int r = k < 5 ? 5 : 12 + (int)((seed >> k) & 3u);
-            int bx = x + vs_gfx_isin(ph + 64) * r / 127, by = y + vs_gfx_isin(ph) * r / 127;
-            int sz = k < 5 ? 10 : 3;
-            if (!dither || ((k + (int)(now / 80u)) & 1)) vs_gfx_rect(bx - sz / 2, by - sz / 2, sz, sz, c);
-        }
-        int drip = (int)(age / 80u); if (drip > 26) drip = 26;    /* it runs down the glass */
-        if (!dither) {
-            vs_gfx_rect(x - 3, y + 4, 2, drip, C_MUD);
-            vs_gfx_rect(x + 3, y + 4, 2, drip * 2 / 3, C_MUD);
-            vs_gfx_vline(x, y + 5, drip / 2, C_MUD);
-        }
-    }
-}
-
-/* The man in the well: he hauls himself up over the stones, says the one
- * word, and goes back down. Kicks jolt him upward. */
 static void scene_well(uint32_t now)
 {
     const int wx = 196, ry = 210;
-    uint32_t t = now % 9600u;
+    uint32_t t = now % WELL_CYCLE;
     int e;                                                       /* how far out, 0..24 */
-    if (t < 2800u) e = (int)t * 24 / 2800 - ((t / 230u) & 1u) * 2;   /* hauling, in heaves */
-    else if (t < 6000u) e = 24;
-    else if (t < 7600u) e = 24 - (int)(t - 6000u) * 24 / 1600;
+    if (t < 3500u) e = (int)t * 24 / 3500 - ((t / 260u) & 1u) * 2;   /* hauling, in heaves */
+    else if (t < 13500u) e = 24;
+    else if (t < 15500u) e = 24 - (int)(t - 13500u) * 24 / 2000;
     else e = 0;
     if (e < 0) e = 0;
     if (e) e += (int)vs_track_activity(0) / 64;
@@ -1001,7 +929,10 @@ static void scene_well(uint32_t now)
     vs_gfx_vline(wx - 6, hy, 10, C_S1); vs_gfx_vline(wx + 6, hy, 11, C_S1);
     vs_gfx_vline(wx - 3, hy + 1, 5, C_S1); vs_gfx_vline(wx + 4, hy + 1, 7, C_S1);
     vs_gfx_rect(wx - 2, hy + 4, 2, 2, C_BLACK); vs_gfx_rect(wx + 2, hy + 4, 2, 2, C_BLACK);
-    int speaking = t >= 2800u && t < 6000u, mouth = speaking && ((now / 110u) & 1u);
+    const char *verse = well_verses[(now / WELL_CYCLE) % (sizeof well_verses / sizeof well_verses[0])];
+    int n = t >= 3500u && t < 13500u ? (int)(t - 3500u) / 70 : -1;     /* letters said so far */
+    int len = 0; while (verse[len]) ++len;
+    int mouth = n >= 0 && n < len && ((now / 110u) & 1u);
     vs_gfx_rect(wx - 1, hy + 8, 4, mouth ? 3 : 1, C_BLACK);
     /* the well wall in front of him */
     for (int row = 0; row < 4; ++row)
@@ -1016,16 +947,22 @@ static void scene_well(uint32_t now)
         vs_gfx_line(wx - 7, hy + 14, wx - 15, ry, C_B1); vs_gfx_rect(wx - 18, ry - 1, 5, 3, C_B1);
         vs_gfx_line(wx + 7, hy + 14, wx + 15, ry, C_B1); vs_gfx_rect(wx + 13, ry - 1, 5, 3, C_B1);
     }
-    if (speaking) {                                              /* the word, letter by letter */
-        static const char word[] = "KATABASIS";
-        char b[10]; int n = (int)(t - 2800u) / 90; if (n > 9) n = 9;
-        for (int k = 0; k < n; ++k) b[k] = word[k];
-        b[n] = 0;
-        int bx = wx - 80, by = hy - 4;
-        vs_gfx_rect(bx, by, 60, 11, C_B1);
-        vs_gfx_frame(bx, by, 60, 11, C_B3);
-        vs_gfx_line(bx + 60, by + 6, wx - 7, hy + 6, C_B3);
-        vs_gfx_text(bx + 3, by + 2, b, C_BLACK, 1);
+    if (n >= 0) {                                                /* the verse, letter by letter */
+        int lines = 1;
+        for (int k = 0; k < len; ++k) lines += verse[k] == '\n';
+        int bh = lines * 10 + 4, by = 214 - bh, bx = 8;
+        vs_gfx_rect(bx, by, 162, bh, C_BLACK);
+        vs_gfx_frame(bx, by, 162, bh, C_TEAR2);
+        vs_gfx_line(bx + 162, by + bh / 2, wx - 7, hy + 6, C_TEAR2);
+        char b[28]; int k = 0, bl = 0, ln = 0;
+        for (; k <= len; ++k) {
+            if (k == len || verse[k] == '\n' || k >= n) {
+                b[bl] = 0;
+                vs_gfx_text(bx + 4, by + 3 + ln * 10, b, C_FLASH, 1);
+                if (k >= n || k == len) break;
+                bl = 0; ++ln;
+            } else if (bl < 27) b[bl++] = verse[k];
+        }
     }
 }
 
@@ -1062,9 +999,7 @@ static void draw_room(uint32_t now)
         }
         line[li++] = *c; ++n;
     }
-    scene_pond(now);
     scene_well(now);
-    scene_splats(now);
     header(now);
     vs_crt_state.shake = kick > 200 ? (int)(vs_gfx_rand() % 5u) - 2 : 0;
 }

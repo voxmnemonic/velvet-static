@@ -76,7 +76,7 @@ FX pages (FX button):
 ## Screens
 
 - Boot: the curtains part, the title catches and burns away, and embers settle. Any key skips it.
-- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. A man stands waist-deep in a mud pond and hurls clods of dirt at you on snare hits; they splat on the glass, run and fade. Now and then a man hauls himself out of the well, says "KATABASIS", and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
+- HOME: the Magic Maker's room, full screen and audio-reactive. Floor flames rise with the kick, the Magic Maker's eyes flare and the picture shakes on big hits. Blue birds cross the room, flapping harder with the hats. Every 22 seconds a man hauls himself out of the well, recites the next verse of his song (seven verses, in turn), and sinks back down; kicks jolt him upward. HOME or SEQ goes back to the grid.
 - BASS (tap SCL): a low-end boost per track, flat to about +12 dB below 120 Hz. K1–K4 move four tracks at a time, the bank of the selected track (pick the other four with a track key). Tap SCL again for the grid.
 - MIXER (tap ARP): a level fader and live meter per track, K1–K4 as on BASS.
 - Sequencer (SEQ): the grid on top. Below it sits the Magic Maker, an original hooded figure who weeps blue light and whose eyes flare with the kick and who types out cryptic one-liners while the pattern runs.

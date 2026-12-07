@@ -16,7 +16,6 @@ enum vs_color {
     C_FLASH, C_VOID,
     C_EMBER, C_FLAME,                                             /* fire */
     C_TEAR1, C_TEAR2, C_TEAR3,                                    /* blue light */
-    C_MUD, C_DIRT,                                                /* pond dirt */
     VS_NCOLORS
 };
 
