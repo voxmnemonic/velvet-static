@@ -1,4 +1,4 @@
-/* RV32 benchmark entry: tools/bench_rv32.py writes the scenario and reads
+/* Bare-metal benchmark entry (RV32 and Thumb-2): tools/bench_rv32.py writes the scenario and reads
  * the result through these globals. */
 #include <stddef.h>
 #include <stdint.h>
@@ -34,6 +34,19 @@ int64_t __divdi3(int64_t n, int64_t d)
     uint64_t q = __udivdi3(n < 0 ? -(uint64_t)n : (uint64_t)n, d < 0 ? -(uint64_t)d : (uint64_t)d);
     return neg ? -(int64_t)q : (int64_t)q;
 }
+int64_t __divmoddi4(int64_t n, int64_t d, int64_t *rem)
+{
+    uint64_t r;
+    uint64_t q = __udivmoddi4(n < 0 ? -(uint64_t)n : (uint64_t)n, d < 0 ? -(uint64_t)d : (uint64_t)d, &r);
+    if (rem) *rem = n < 0 ? -(int64_t)r : (int64_t)r;
+    return ((n < 0) != (d < 0)) ? -(int64_t)q : (int64_t)q;
+}
+void *__aeabi_memset(void *d, size_t n, int c) { return memset(d, c, n); }
+void *__aeabi_memcpy(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
+void __aeabi_memclr(void *d, size_t n) { memset(d, 0, n); }
+void __aeabi_memclr4(void *d, size_t n) { memset(d, 0, n); }
+void __aeabi_memclr8(void *d, size_t n) { memset(d, 0, n); }
+void *__aeabi_memcpy4(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
 int64_t __moddi3(int64_t n, int64_t d)
 {
     uint64_t r = __umoddi3(n < 0 ? -(uint64_t)n : (uint64_t)n, d < 0 ? -(uint64_t)d : (uint64_t)d);
