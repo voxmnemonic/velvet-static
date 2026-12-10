@@ -13,6 +13,14 @@ gcc $SAN -o build/stop_test host/stop_test.c engine/vs_engine.c -lm && ./build/s
 gcc $SAN -o build/long_kick host/long_kick.c engine/vs_engine.c -lm && ./build/long_kick
 ./build/solo_hits build
 ./build/screens
+# Output must stay identical to the pre-optimization engine (ed7de82 with one noise
+# generator per voice; see tools/bench_reference.py). Golden checksums of every sample.
+gcc $SAN -o build/bench host/bench.c host/bench_core.c engine/vs_engine.c -lm
+for want in "0 1 472ce5bb" "1 1 7dbb1bd8" "2 1 49a5e55b" "3 1 8fb4f0ef" "3 2 3c449a97"; do
+  set -- $want
+  got=$(./build/bench $1 $2 | awk '{print $3}')
+  [ "$got" = "$3" ] || { echo "bench scenario $1 scale $2: checksum $got, want $3"; exit 1; }
+done
 T=build/fm1-velvet-static
 [ -d "$T" ] || tools/assemble_firmware.sh "$T"
 gcc $SAN -DFM1_HOST_TEST -Wno-unused-function -I$T/sdk/include -I$T/app/synth -I$T/sdk/config \

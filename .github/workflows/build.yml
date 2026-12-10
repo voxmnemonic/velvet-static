@@ -97,10 +97,26 @@ jobs:
             Write-Host '--- 64-bit / soft helpers linked (a call to any of these is slow):'
             $nm | Select-String -Pattern ' (__muldi3|__divdi3|__udivdi3|__moddi3|__umoddi3|__ashldi3|__ashrdi3|__lshrdi3|__mulsi3|__divsi3|__udivsi3|__modsi3|__umodsi3)$' | ForEach-Object { Write-Host $_ }
             Write-Host '--- audio routine:'
-            $nm | Select-String -Pattern ' (vs_render|fm1_audio_irq)$' | ForEach-Object { Write-Host $_ }
+            $nm | Select-String -Pattern ' (vs_render|voice_run|fx_run|shaper|soft|voice_trigger|step_tick|silence_all|drain_ring|dirt_run|run_length|fm1_audio_irq)$' | ForEach-Object { Write-Host $_ }
             $od = Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\llvm-objdump.exe'
             if (Test-Path $od) {
               $dis = & $od -d --no-show-raw-insn $elf 2>$null
+              # Keep the audio path's machine code: instruction counts per
+              # function are the closest thing to a cycle count we have off-device.
+              New-Item -ItemType Directory -Force diag | Out-Null
+              $keep = $false
+              $dis | ForEach-Object {
+                # pi32v2 objdump heads each function with a bare "name:" line
+                if ($_ -match '^([A-Za-z_][\w.]*):\s*$') { $keep = $Matches[1] -in @('vs_render','voice_run','shaper','soft','fx_run','dirt_run','run_length') }
+                if ($keep) { $_ }
+              } | Set-Content diag/audio-disasm.txt
+              Write-Host '--- audio-path machine code (diag/audio-disasm.txt):'
+              if (Test-Path diag/audio-disasm.txt) { Get-Content diag/audio-disasm.txt | ForEach-Object { Write-Host $_ } }
+              else {
+                & $od --version | Select-Object -First 8 | ForEach-Object { Write-Host $_ }
+                Write-Host "objdump printed $($dis.Count) lines; the first ones:"
+                $dis | Select-Object -First 15 | ForEach-Object { Write-Host $_ }
+              }
               $in = $false; $calls = @{}
               foreach ($l in $dis) {
                 if ($l -match '^[0-9a-f]+ <vs_render>:') { $in = $true; continue }
@@ -144,6 +160,7 @@ jobs:
           }
           $r = Get-Content "$b/firmware-report.json" -Raw | ConvertFrom-Json
           Write-Host "normal heap: $($r.runtime_heap_bytes) bytes"
+          Write-Host "normal image: $($r.allocated_image_bytes) bytes"
           foreach ($f in 'firmware-report.json','build-identity.json','sdk.map') {
             if (Test-Path "$b/$f") { Copy-Item "$b/$f" out/ }
           }

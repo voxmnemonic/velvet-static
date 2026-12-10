@@ -16,7 +16,11 @@
 #define VS_INLINE static inline __attribute__((always_inline))
 /* One shared copy in RAM instead of an inlined copy at every call site:
  * keeps the image inside the FM-1's flash layout. */
+#if defined(VS_NO_AUDIO) && VS_NO_AUDIO
+#define VS_SHARED static __attribute__((noinline, unused))   /* diagnostic build: let the linker drop it */
+#else
 #define VS_SHARED static VS_AUDIO_CODE __attribute__((noinline))
+#endif
 /* Control-only code (never runs in the audio interrupt): built for size.
  * clang's minsize is -Oz for one function; the audio path stays at -O2. */
 #if defined(__clang__)
@@ -24,43 +28,70 @@
 #else
 #define VS_CTRL
 #endif
+/* Audio-context code that runs rarely (once per step or per hit, or on STOP):
+ * kept in RAM like the rest of the audio path, but built for size. */
+#define VS_RARE VS_SHARED VS_CTRL
+#if defined(__clang__)
+#define VS_NO_UNROLL _Pragma("clang loop unroll(disable)")
+#else
+#define VS_NO_UNROLL
+#endif
 
 #define Q24 (1 << 24)
 #define Q30 (1 << 30)
-#define MULQ(a, b, s) ((int32_t)(((int64_t)(a) * (int64_t)(b)) >> (s)))
+/* a * b >> s, both operands 32-bit (every caller's operands fit int32).
+ * The empty asm makes each operand a fresh 32-bit value where the multiply
+ * happens. Without it JieLi's compiler (LLVM 4) hoists a loop-invariant
+ * operand out of the loop already widened to 64 bits, and then multiplies
+ * 64 x 64 (four multiplies and three adds) instead of 32 x 32 (one). */
+#define VS_REG(x) __asm__("" : "+r"(x))
+static inline __attribute__((always_inline)) int32_t mulq(int32_t a, int32_t b, unsigned s)
+{
+    VS_REG(a); VS_REG(b);
+    return (int32_t)(((int64_t)a * b) >> s);
+}
+#define MULQ(a, b, s) mulq((int32_t)(a), (int32_t)(b), (s))
 #define K_Q24(x) ((int32_t)((x) * 16777216.0 + 0.5))     /* constant folding only */
 #define K_Q30(x) ((int32_t)((x) * 1073741824.0 + 0.5))
 
 /* ------------------------------------------------------------------ */
 /* Integer waveshapes                                                  */
 /* ------------------------------------------------------------------ */
+/* sin, Q24, from a quarter-wave table (257 entries) mirrored into the other
+ * three quarters: the same values as a full 1025-entry table, in 1.5 KB less
+ * RAM. 1024 steps per turn, linear interpolation between them. */
 VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 {
     uint32_t i = phase >> 22, f = (phase >> 6) & 0xffffu;
-    int32_t a = tab_sin_q15[i], b = tab_sin_q15[i + 1];
+    uint32_t j = i & 255u;
+    int32_t a, b;
+    if (i & 256u) { a = tab_sin_q15[256u - j]; b = tab_sin_q15[255u - j]; }   /* falling quarter */
+    else          { a = tab_sin_q15[j];        b = tab_sin_q15[j + 1u]; }
+    if (i & 512u) { a = -a; b = -b; }                                        /* second half */
     return (a + (((b - a) * (int32_t)f) >> 16)) * 512;
 }
 VS_INLINE int32_t iabs(int32_t x) { return x < 0 ? -x : x; }
 VS_INLINE int32_t clampi32(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : (x > hi ? hi : x); }
-VS_SHARED int32_t soft(int32_t x)                     /* tanh-like, Q24 in/out */
+VS_INLINE int32_t soft_i(int32_t x)                   /* tanh-like, Q24 in/out */
 {
     int32_t a = iabs(x);
     int32_t y;
     if (a >= (4 << 24)) y = tab_soft_q24[256];
     else {
-        uint32_t i = (uint32_t)a >> 18, f = (uint32_t)a & 0x3ffffu;
+        uint32_t i = (uint32_t)a >> 18; int32_t f = (int32_t)((uint32_t)a & 0x3ffffu);
         int32_t p = tab_soft_q24[i], q = tab_soft_q24[i + 1];
-        y = p + (int32_t)(((int64_t)(q - p) * f) >> 18);
+        y = p + MULQ(q - p, f, 18);
     }
     return x < 0 ? -y : y;
 }
+VS_SHARED int32_t soft(int32_t x) { return soft_i(x); }
 VS_INLINE int32_t root(int32_t a)                     /* sqrt on 0..1, Q24 */
 {
     if (a <= 0) return 0;
     if (a >= Q24) return Q24;
-    uint32_t i = (uint32_t)a >> 16, f = (uint32_t)a & 0xffffu;
+    uint32_t i = (uint32_t)a >> 16; int32_t f = (int32_t)((uint32_t)a & 0xffffu);
     int32_t p = tab_sqrt_q24[i], q = tab_sqrt_q24[i + 1];
-    return p + (int32_t)(((int64_t)(q - p) * f) >> 16);
+    return p + MULQ(q - p, f, 16);
 }
 
 /* ------------------------------------------------------------------ */
@@ -137,6 +168,7 @@ struct vs_voice {
     int crush_n, gate_left, hold_left;
     int ratchet_left, ratchet_every, ratchet_count, ratchet_vel, note;
     const struct vs_coef *vc;                                      /* the sound this hit plays with */
+    uint32_t rng;                                                  /* its own white-noise generator */
 };
 
 static struct vs_state st;
@@ -231,12 +263,12 @@ VS_INLINE int32_t deadzone(int32_t x, int32_t t, int32_t inv)
  *   FOLD number of folds         RECT half-wave -> full-wave
  *   FUZZ sputter gate            RASP square root -> fourth root
  * if-chain rather than switch: no jump table in Flash-resident rodata. */
-VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
+VS_CTRL static __attribute__((noinline)) int32_t shaper(int32_t x, const struct vs_dirt *d)   /* control side: curves, bias offset */
 {
     int type = d->type; int32_t s = d->shape;
     if (type == VS_D_SOFT) {
-        int32_t a = soft(x), b = clampi32(x, -Q24, Q24);
-        return a + MULQ(b - a, s, 24);
+        int32_t a = soft(x);
+        return s ? a + MULQ(clampi32(x, -Q24, Q24) - a, s, 24) : a;   /* SHAPE 0: plain soft clip */
     }
     if (type == VS_D_HARD) return clampi32(deadzone(x, d->dz_t, d->dz_inv), -Q24, Q24);
     if (type == VS_D_FOLD) {
@@ -245,8 +277,8 @@ VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
         return y < (Q24 >> 1) ? 4 * y - Q24 : 3 * Q24 - 4 * y;
     }
     if (type == VS_D_RECT) {
-        int32_t h = x > 0 ? x : 0, f = iabs(x);
-        return soft(2 * (h + MULQ(f - h, s, 24)));
+        int32_t h = x > 0 ? x : 0;
+        return soft(2 * (s ? h + MULQ(iabs(x) - h, s, 24) : h));
     }
     if (type == VS_D_FUZZ) {
         int32_t y = deadzone(x, d->dz_t, d->dz_inv);
@@ -255,7 +287,7 @@ VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
     }
     int32_t a = iabs(x); if (a > Q24) a = Q24;
     int32_t r = root(a);
-    r = r + MULQ(root(r) - r, s, 24);
+    if (s) r = r + MULQ(root(r) - r, s, 24);
     return x < 0 ? -r : r;
 }
 VS_INLINE int32_t dirt_static(const struct vs_dirt *d, int32_t x, uint32_t boost_q16)
@@ -267,6 +299,54 @@ VS_INLINE int32_t dirt_static(const struct vs_dirt *d, int32_t x, uint32_t boost
     int32_t wet = shaper((int32_t)driven + d->bias, d) - d->bias_off;
     return x + MULQ(wet - x, d->mix, 24);
 }
+/* A dirt stage over a run of samples, in place: the same math as dirt_static
+ * per sample, with the TYPE chosen once for the run instead of per sample,
+ * and no function call per sample. */
+#define DIRT_LOOP(SHAPE) \
+    for (unsigned k = 0; k < n; ++k) { \
+        int32_t x = buf[k]; \
+        int64_t driven = ((int64_t)x * dgain) >> 16; \
+        if (driven > (30 << 24)) driven = 30 << 24; \
+        if (driven < -(30 << 24)) driven = -(30 << 24); \
+        int32_t u = (int32_t)driven + bias, wet; \
+        SHAPE; \
+        wet -= bias_off; \
+        buf[k] = mix == Q24 ? wet : x + MULQ(wet - x, mix, 24); \
+    }
+VS_SHARED void dirt_run(const struct vs_dirt *d, int32_t *buf, unsigned n, int32_t dgain)
+{
+    const int32_t bias = d->bias, bias_off = d->bias_off, mix = d->mix, s = d->shape;
+    const int32_t dz_t = d->dz_t, dz_inv = d->dz_inv, fold_mul = d->fold_mul;
+    switch (d->type) {
+    case VS_D_SOFT:
+        if (!s) { DIRT_LOOP(wet = soft_i(u)) }
+        else { DIRT_LOOP(wet = soft_i(u); wet += MULQ(clampi32(u, -Q24, Q24) - wet, s, 24)) }
+        break;
+    case VS_D_HARD:
+        DIRT_LOOP(wet = clampi32(deadzone(u, dz_t, dz_inv), -Q24, Q24))
+        break;
+    case VS_D_FOLD:
+        DIRT_LOOP(int32_t f = ((MULQ(u, fold_mul, 24) + Q24) >> 2) & (Q24 - 1);
+                  wet = f < (Q24 >> 1) ? 4 * f - Q24 : 3 * Q24 - 4 * f)
+        break;
+    case VS_D_RECT:
+        DIRT_LOOP(int32_t h = u > 0 ? u : 0;
+                  wet = soft_i(2 * (s ? h + MULQ(iabs(u) - h, s, 24) : h)))
+        break;
+    case VS_D_FUZZ:
+        DIRT_LOOP(int32_t y = deadzone(u, dz_t, dz_inv);
+                  y = y > 0 ? MULQ(y, K_Q24(2.5), 24) : MULQ(y, K_Q24(0.6), 24);
+                  wet = clampi32(MULQ(soft_i(y), K_Q24(1.3), 24), -K_Q24(0.7), Q24))
+        break;
+    default:   /* RASP */
+        DIRT_LOOP(int32_t a = iabs(u); if (a > Q24) a = Q24;
+                  int32_t r = root(a);
+                  if (s) r = r + MULQ(root(r) - r, s, 24);
+                  wet = u < 0 ? -r : r)
+        break;
+    }
+}
+#undef DIRT_LOOP
 VS_INLINE int32_t quantize(int32_t x, int shift)
 {
     if (!shift) return x;
@@ -603,7 +683,10 @@ void vs_engine_apply_all(void)
 
 void vs_engine_init(void)
 {
-    for (unsigned t = 0; t < VS_TRACKS; ++t) { voice[t].fade = Q30; voice[t].amp = 0; }
+    for (unsigned t = 0; t < VS_TRACKS; ++t) {
+        voice[t].fade = Q30; voice[t].amp = 0;
+        voice[t].rng = 0x13572468u + 0x9e3779b9u * (t + 1u);   /* each voice its own noise */
+    }
     vs_engine_load_defaults();
     vs_engine_apply_all();
     dly_cur = m.dl_target_q16;
@@ -727,17 +810,18 @@ VS_CTRL void vs_record_hit(unsigned t, unsigned accent)
 /* ------------------------------------------------------------------ */
 /* Audio                                                               */
 /* ------------------------------------------------------------------ */
-VS_INLINE int32_t white(void)                       /* Q24, -1..1 */
+VS_INLINE int32_t white_s(uint32_t *s)              /* Q24, -1..1 */
 {
-    uint32_t x = noise_state;
+    uint32_t x = *s;
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    noise_state = x;
+    *s = x;
     return (int32_t)x >> 7;
 }
+#define white() white_s(&noise_state)
 
 #define FADE_Q30 K_Q30(0.995)
 
-VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned note)
+VS_RARE void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned note)
 {
     struct vs_voice *v = &voice[t];
     const struct vs_coef *c = next_coef ? next_coef : &coef[t];
@@ -756,7 +840,7 @@ VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned
     v->note = (int)(note & 15u);
     v->pitch_mul = note_q16[note & 15u];
     if (c->vary > 0) {
-        int32_t r1 = white(), r2 = white();
+        int32_t r1 = white_s(&v->rng), r2 = white_s(&v->rng);
         v->pitch_mul = (uint32_t)(((uint64_t)v->pitch_mul * (uint32_t)(65536 + (MULQ(c->vary, MULQ(r1, K_Q24(0.12), 24), 24) >> 8))) >> 16);
         v->gain = MULQ(v->gain, Q24 - MULQ(c->vary, MULQ(iabs(r2), K_Q24(0.35), 24), 24), 24);
     }
@@ -766,7 +850,7 @@ VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned
     }
 }
 
-VS_INLINE void step_tick(void)
+VS_RARE void step_tick(void)
 {
     struct vs_pattern *p;
     if (st.song_on && st.song_len && tick && (tick & 15u) == 0) {   /* song: a bar has ended */
@@ -829,7 +913,7 @@ VS_INLINE void step_tick(void)
 
 /* After STOP: everything fades in ~0.1 s, then voices and FX tails are cleared
  * so nothing (delay feedback included) keeps ringing. */
-VS_INLINE void silence_all(void)
+VS_RARE void silence_all(void)
 {
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
         struct vs_voice *v = &voice[t];
@@ -848,7 +932,7 @@ VS_INLINE void silence_all(void)
     fx_cho_left = fx_dly_left = fx_rv_left = master_left = 0;
 }
 
-VS_INLINE void drain_ring(struct vs_ring *r)
+VS_RARE void drain_ring(struct vs_ring *r)
 {
     if (r->tail != r->head && stop_fading) silence_all();   /* a pad hit ends the fade */
     while (r->tail != r->head) {
@@ -860,6 +944,14 @@ VS_INLINE void drain_ring(struct vs_ring *r)
     }
 }
 
+/* square-law 8-bit -> Q24: round((q / 127)^2 * Q24), signed. Exact for every
+ * code dly_enc writes (tools/gen_tables.py checks it); a table cost 1 KB of RAM. */
+VS_INLINE int32_t dly_dec(int8_t q)
+{
+    uint32_t a = (uint32_t)(q < 0 ? -q : q), n = a * a;
+    int32_t v = (int32_t)(n * 1040u + ((n * 49669u + 131072u) >> 18));
+    return q < 0 ? -v : v;
+}
 VS_INLINE int8_t dly_enc(int32_t x)                 /* Q24 -> square-law 8-bit */
 {
     int32_t a = iabs(x); if (a > Q24) a = Q24;
@@ -869,6 +961,409 @@ VS_INLINE int8_t dly_enc(int32_t x)                 /* Q24 -> square-law 8-bit *
 
 #define ENV_FLOOR 107374        /* 0.0001 in Q30 */
 #define CLICK_FLOOR 1678        /* 0.0001 in Q24 */
+
+/* The voices render a run of up to SEG samples at a time, one voice after the
+ * other, into these mix buses; the effects and the master bus then go through
+ * the run sample by sample. A run never crosses an event (a sequencer step, a
+ * ratchet repeat, the end of the stop fade), so every voice sees exactly the
+ * state it would see rendering one sample at a time. */
+#define SEG 16u
+static int32_t bus_l[SEG], bus_r[SEG], bus_cho[SEG], bus_dly[SEG], bus_vrb[SEG];
+static int32_t bus_duck[SEG];                     /* KICK's duck envelope as the other tracks see it */
+static int32_t act_peak[VS_TRACKS];
+
+/* One voice over `len` samples, added into the buses. Everything that stays
+ * constant over the run is worked out once, and math that cannot change the
+ * result (a multiply by zero or by exactly 1.0) is skipped: the output is the
+ * same, bit for bit, as rendering the samples one at a time. */
+VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
+{
+    /* Scratch for one voice's run. Each pass below keeps only its own few
+     * variables live, so they stay in registers instead of the stack. */
+    static int32_t b_amp[SEG], b_nz[SEG], b_clk[SEG], b_mod[SEG], gb[SEG];
+    static uint32_t b_inc[SEG];
+    /* 1b reads each sample's b_amp and b_mod before it writes these */
+    int32_t *const b_ring = b_mod;                  /* the carrier, for RING noise */
+    int32_t *const xb = b_amp;                      /* the voice so far */
+    struct vs_voice *v = &voice[t];
+    const struct vs_coef *c = v->vc ? v->vc : &coef[t];
+    int32_t amp = v->amp, nz_env = v->nz_env, click = v->click;
+    unsigned i = 0, n;
+    if (amp < ENV_FLOOR && nz_env < ENV_FLOOR && iabs(click) < CLICK_FLOOR) {
+        v->amp = v->nz_env = v->click = 0;                  /* silent */
+        goto done;
+    }
+    const uint32_t pitch_mul = v->pitch_mul, freq_inc = c->freq_inc, ratio = c->ratio_q16;
+    const uint64_t inc0_64 = ((uint64_t)freq_inc * pitch_mul) >> 16;    /* the pitch once P.DEC has ended */
+    const uint32_t inc0 = inc0_64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc0_64;
+    const int sweep = v->penv != 0, fm = v->mod_env != 0;
+    const int noisy = nz_env != 0 || click != 0;
+    {   /* 1a: envelopes, pitch and gain */
+        const uint32_t pamt = c->pamt_q16, pmul = c->pmul, amul = c->amul, fmmul = c->fmmul, nzmul = c->nzmul;
+        const int32_t snap = c->snap, punch = c->punch, duck = t != 0 ? c->duck : 0;
+        const int32_t gbase = MULQ(MULQ(c->level, v->gain, 24), K_Q24(0.42), 24);
+        int32_t penv = v->penv, mod_env = v->mod_env, fade = v->fade, peak = act_peak[t];
+        int gate_left = v->gate_left, hold_left = v->hold_left;
+        for (; i < len; ++i) {
+            if (amp < ENV_FLOOR && nz_env < ENV_FLOOR && iabs(click) < CLICK_FLOOR) {
+                amp = nz_env = click = 0; break;            /* died: silent for the rest of the run */
+            }
+            b_amp[i] = amp; b_nz[i] = nz_env; b_clk[i] = click; b_mod[i] = mod_env;
+            if (penv) {
+                int32_t pe = penv;
+                if (snap) {                                 /* SNAP: faster initial drop */
+                    int32_t pe3 = MULQ(MULQ(pe, pe, 30), pe, 30);
+                    pe += MULQ(snap, pe3 - pe, 24);
+                }
+                /* pe >= 0 and pamt < 2^23, so mul fits 32 bits */
+                uint32_t mul = 65536u + (uint32_t)(((uint64_t)pamt * (uint32_t)pe) >> 30);
+                uint64_t inc64 = ((((uint64_t)freq_inc * mul) >> 16) * pitch_mul) >> 16;
+                b_inc[i] = inc64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc64;
+                penv = MULQ(penv, pmul, 30);
+            } else b_inc[i] = inc0;
+            if (gate_left > 0 && --gate_left == 0) fade = FADE_Q30;
+            if (mod_env) mod_env = MULQ(mod_env, fmmul, 30);
+            /* (a multiply by fade = 1.0 changes nothing) */
+            if (hold_left > 0) --hold_left;                 /* HOLD */
+            else amp = MULQ(amp, amul, 30);
+            if (nz_env) nz_env = MULQ(nz_env, nzmul, 30);
+            if (fade != Q30) { amp = MULQ(amp, fade, 30); nz_env = MULQ(nz_env, fade, 30); }
+            if (click) click = MULQ(click, VS_CLICK_MUL_Q30, 30);
+            /* level, PUNCH and DUCK (a multiply by 1.0 is skipped) */
+            int32_t g = gbase;
+            if (punch && (penv >> 6)) g = MULQ(g, Q24 + MULQ(punch, penv >> 6, 24), 24);
+            if (duck && (bus_duck[i] >> 6)) g = MULQ(g, Q24 - MULQ(duck, bus_duck[i] >> 6, 24), 24);
+            gb[i] = g;
+            int32_t a = amp > nz_env ? amp : nz_env;
+            if (a > peak) peak = a;
+            if (t == 0) {
+                if (amp > duck_env) duck_env = amp; else duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
+                bus_duck[i] = duck_env;
+                if (amp <= 0) duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
+            }
+        }
+        v->amp = amp; v->nz_env = nz_env; v->click = click;
+        v->penv = penv; v->mod_env = mod_env; v->fade = fade;
+        v->gate_left = gate_left; v->hold_left = hold_left;
+        act_peak[t] = peak;
+    }
+    n = i;                                              /* samples the voice sounded */
+    {   /* 1b: the FM operator pair and SUB */
+        const int32_t fdbk = c->fdbk, index = c->index, sub = c->sub;
+        const int ring = c->nz_type == VS_N_RING;
+        const uint32_t mod_step0 = (uint32_t)(((uint64_t)inc0 * ratio) >> 16);
+        uint32_t car_ph = v->car, mod_ph = v->mod, sub_ph = v->sub_ph;
+        int32_t fb1 = v->fb1, fb2 = v->fb2;
+        for (unsigned k = 0; k < n; ++k) {
+            uint32_t inc = inc0, mod_step = mod_step0;
+            if (sweep) { inc = b_inc[k]; mod_step = (uint32_t)(((uint64_t)inc * ratio) >> 16); }
+            int32_t fb = fdbk ? MULQ((fb1 >> 1) + (fb2 >> 1), fdbk, 24) : 0;   /* turns, Q24 */
+            int32_t mo = lut_sin(mod_ph + ((uint32_t)fb << 8));
+            fb2 = fb1; fb1 = mo;
+            mod_ph += mod_step;
+            int32_t pm = 0;
+            if (fm && b_mod[k]) pm = MULQ(mo, MULQ(index, b_mod[k] >> 6, 24), 24);   /* turns, Q24 */
+            int32_t car = lut_sin(car_ph + ((uint32_t)pm << 8));
+            car_ph += inc;
+            if (ring) b_ring[k] = car;
+            int32_t x = MULQ(car, b_amp[k], 30);
+            if (sub) {
+                sub_ph += inc >> 1;
+                x += MULQ(MULQ(lut_sin(sub_ph), sub, 24), b_amp[k], 30);
+            }
+            xb[k] = x;
+        }
+        v->car = car_ph; v->mod = mod_ph; v->sub_ph = sub_ph; v->fb1 = fb1; v->fb2 = fb2;
+    }
+    {   /* 1c: noise and CLICK */
+        const int nz_type = c->nz_type, nz_hp = c->nz_hp;
+        const uint32_t nz_a = c->nz_a;
+        const int32_t noise = c->noise;
+        uint32_t rng = v->rng;
+        int32_t nz_lp = v->nz_lp;
+        if (nz_type == VS_N_METAL) {
+            uint32_t ph[6], step[6];
+            for (unsigned k = 0; k < 6; ++k) {
+                ph[k] = v->metal[k];
+                step[k] = (uint32_t)(((uint64_t)c->metal_inc[k] * pitch_mul) >> 16);
+            }
+            for (unsigned k = 0; k < n; ++k) {
+                int32_t w = white_s(&rng);
+                int sum = 0;
+                for (unsigned j = 0; j < 6; ++j) { ph[j] += step[j]; sum += (ph[j] >> 31) ? 1 : -1; }
+                int32_t src = sum * 2796203;                 /* sum / 6 */
+                nz_lp += MULQ(src - nz_lp, nz_a, 30);
+                if (noisy) {
+                    if (b_nz[k] && noise) xb[k] += MULQ(MULQ(nz_hp ? src - nz_lp : nz_lp, noise, 24), b_nz[k], 30);
+                    if (b_clk[k]) xb[k] += MULQ(w, b_clk[k], 24);
+                }
+            }
+            for (unsigned k = 0; k < 6; ++k) v->metal[k] = ph[k];
+        } else {
+            const int ring = nz_type == VS_N_RING;
+            for (unsigned k = 0; k < n; ++k) {
+                int32_t w = white_s(&rng), src = w;
+                if (ring) src = MULQ(MULQ(w, b_ring[k], 24), K_Q24(1.5), 24);
+                nz_lp += MULQ(src - nz_lp, nz_a, 30);
+                if (noisy) {
+                    if (b_nz[k] && noise) xb[k] += MULQ(MULQ(nz_hp ? src - nz_lp : nz_lp, noise, 24), b_nz[k], 30);
+                    if (b_clk[k]) xb[k] += MULQ(w, b_clk[k], 24);
+                }
+            }
+        }
+        v->rng = rng; v->nz_lp = nz_lp;
+    }
+    if (c->d.mix)   /* 2: dirt (DRIVE, TYPE, SHAPE, BIAS, MIX) */
+        dirt_run(&c->d, xb, n, (int32_t)(((int64_t)c->d.drive_q16 * (blast ? v->drive_boost * 3u : v->drive_boost)) >> 16));
+    if (c->d.hold > 1 || c->d.shift) {   /* GRIT: BITS and RATE */
+        int crush_n = v->crush_n; int32_t crush_v = v->crush_v;
+        const int hold = c->d.hold, shift = c->d.shift;
+        for (unsigned k = 0; k < n; ++k) {
+            if (--crush_n <= 0) { crush_n = hold; crush_v = quantize(xb[k], shift); }
+            xb[k] = crush_v;
+        }
+        v->crush_n = crush_n; v->crush_v = crush_v;
+    }
+    {   /* 3: TONE + RES, BASS, DC blocker, level and pan, into the buses */
+        const int32_t a1 = c->svf_a1, a2 = c->svf_a2, a3 = c->svf_a3, bass = c->bass;
+        const int32_t pan_l = c->pan_l, pan_r = c->pan_r, cho = c->cho, dly = c->dly, vrb = c->vrb;
+        const int centre = pan_l == pan_r;                  /* PAN in the middle: one multiply for both sides */
+        int32_t ic1 = v->ic1, ic2 = v->ic2, bass_lp = v->bass_lp, dc_x = v->dc_x, dc_y = v->dc_y;
+        for (unsigned k = 0; k < n; ++k) {
+            int32_t x = xb[k];
+            int32_t v3 = x - ic2;
+            int32_t v1 = MULQ(a1, ic1, 28) + MULQ(a2, v3, 28);
+            int32_t v2 = ic2 + MULQ(a2, ic1, 28) + MULQ(a3, v3, 28);
+            ic1 = 2 * v1 - ic1;
+            ic2 = 2 * v2 - ic2;
+            x = v2;
+            if (bass) {                                 /* low shelf: the band under ~120 Hz added back in */
+                bass_lp += MULQ(x - bass_lp, K_Q30(0.016953), 30);
+                x += MULQ(bass_lp, bass, 24);
+            }
+            int32_t y = x - dc_x + MULQ(dc_y, K_Q30(0.999), 30);   /* rectifiers and fuzz leave offset */
+            dc_x = x; dc_y = y;
+            x = MULQ(y, gb[k], 24);
+            int32_t xl = MULQ(x, pan_l, 24);
+            bus_l[k] += xl; bus_r[k] += centre ? xl : MULQ(x, pan_r, 24);
+            if (cho) bus_cho[k] += MULQ(x, cho, 24);
+            if (dly) bus_dly[k] += MULQ(x, dly, 24);
+            if (vrb) bus_vrb[k] += MULQ(x, vrb, 24);
+        }
+        v->ic1 = ic1; v->ic2 = ic2; v->bass_lp = bass_lp; v->dc_x = dc_x; v->dc_y = dc_y;
+    }
+done:
+    if (t == 0)                                         /* KICK silent: its duck envelope releases */
+        for (; i < len; ++i) { bus_duck[i] = duck_env; duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30); }
+}
+
+/* Samples (1..max) the voices can render before the next event: a sequencer
+ * step, a ratchet repeat, or the end of the stop fade. 0: an event is due now. */
+VS_INLINE unsigned run_length(unsigned max)
+{
+    unsigned len = max;
+    if (running) {
+        if (countdown <= 1) return 0;
+        if ((unsigned)countdown - 1u < len) len = (unsigned)countdown - 1u;
+    }
+    for (unsigned t = 0; t < VS_TRACKS; ++t) {
+        const struct vs_voice *v = &voice[t];
+        if (v->ratchet_left > 0) {
+            if (v->ratchet_count <= 1) return 0;
+            if ((unsigned)v->ratchet_count - 1u < len) len = (unsigned)v->ratchet_count - 1u;
+        }
+    }
+    if (stop_fading) {                                  /* end on the sample the fade ends */
+        int32_t g = stop_gain;
+        for (unsigned k = 1; k < len; ++k) {
+            g = MULQ(g, VS_STOP_MUL_Q30, 30);
+            if (g < (Q30 >> 11)) { len = k; break; }
+        }
+    }
+    return len;
+}
+
+/* The effects and the master bus over one run of the buses: each effect goes
+ * through the whole run before the next (its state stays in registers), in
+ * the same order of operations per sample as before. */
+#define fx_l bus_cho                              /* reverb, before its gate: the chorus and */
+#define fx_r bus_dly                              /* delay are done with their buses by then */
+static uint8_t live[SEG];                         /* the sample has signal: keeps the master bus awake */
+VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
+{
+    for (unsigned i = 0; i < len; ++i) live[i] = (bus_l[i] | bus_r[i]) != 0;
+
+    /* chorus: two modulated taps */
+    for (unsigned i = 0; i < len; ++i) {
+        if (bus_cho[i]) fx_cho_left = 2 * CHO_SIZE;
+        if (fx_cho_left <= 0) continue;
+        --fx_cho_left;
+        cho_buf[cho_w] = (int16_t)clampi32(bus_cho[i] >> 10, -32767, 32767);
+        cho_lfo += m.ch_rate;
+        int32_t s1 = lut_sin(cho_lfo), s2 = lut_sin(cho_lfo + m.ch_width);
+        uint32_t d1 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s1) >> 1, 24);
+        uint32_t d2 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s2) >> 1, 24);
+        uint32_t r1 = ((cho_w + CHO_SIZE) << 16) - d1, r2 = ((cho_w + CHO_SIZE) << 16) - d2;
+        uint32_t i1 = r1 >> 16, i2 = r2 >> 16;
+        int32_t f1 = (int32_t)(r1 & 0xffffu), f2 = (int32_t)(r2 & 0xffffu);
+        int32_t a1 = cho_buf[i1 & (CHO_SIZE - 1)], b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)];
+        int32_t a2 = cho_buf[i2 & (CHO_SIZE - 1)], b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)];
+        int32_t cl = MULQ((a1 + (((b1 - a1) * f1) >> 16)) * 1024, m.ch_ret, 24);
+        int32_t cr = MULQ((a2 + (((b2 - a2) * f2) >> 16)) * 1024, m.ch_ret, 24);
+        cho_w = (cho_w + 1) & (CHO_SIZE - 1);
+        bus_l[i] += cl; bus_r[i] += cr;
+        live[i] |= (cl | cr) != 0;
+    }
+
+    /* ping-pong delay with dirty feedback */
+    for (unsigned i = 0; i < len; ++i) {
+        int32_t dly_in = bus_dly[i];
+        if (dly_in) fx_dly_left = 2 * DLY_SPAN;
+        if (fx_dly_left <= 0) continue;
+        --fx_dly_left;
+        int32_t diff = (int32_t)(m.dl_target_q16 - dly_cur);
+        dly_cur += (uint32_t)(diff >> 11);
+        /* read position in full-rate samples (Q16), mapped onto the 1/8-rate line */
+        uint32_t wpos = ((dly_w * DLY_DECIM + dly_phase) << 16);
+        uint32_t rp = (wpos - dly_cur) & ((DLY_SPAN << 16) - 1u);
+        uint32_t pd = rp / DLY_DECIM;
+        uint32_t k = pd >> 16; int32_t f = (int32_t)(pd & 0xffffu);
+        int32_t l0 = dly_dec(dly_l[k & (DLY_SIZE - 1)]);
+        int32_t l1 = dly_dec(dly_l[(k + 1) & (DLY_SIZE - 1)]);
+        int32_t r0 = dly_dec(dly_r[k & (DLY_SIZE - 1)]);
+        int32_t r1 = dly_dec(dly_r[(k + 1) & (DLY_SIZE - 1)]);
+        int32_t dl = l0 + MULQ(l1 - l0, f, 16);
+        int32_t dr = r0 + MULQ(r1 - r0, f, 16);
+        dly_lp_l += MULQ(dr - dly_lp_l, m.dl_tone, 30);
+        dly_lp_r += MULQ(dl - dly_lp_r, m.dl_tone, 30);
+        int32_t wl = MULQ(soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
+        int32_t wr = MULQ(soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
+        dly_acc_l += wl >> 3; dly_acc_r += wr >> 3;   /* average 8 samples */
+        if (++dly_phase == DLY_DECIM) {
+            dly_l[dly_w] = dly_enc(dly_acc_l);
+            dly_r[dly_w] = dly_enc(dly_acc_r);
+            dly_w = (dly_w + 1) & (DLY_SIZE - 1);
+            dly_acc_l = dly_acc_r = 0; dly_phase = 0;
+        }
+        /* echoes arrive in bursts one delay-time apart: stay awake a full span */
+        if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = 2 * DLY_SPAN;
+        bus_l[i] += dl; bus_r[i] += dr;
+        live[i] |= (dl | dr) != 0;
+    }
+
+    /* reverb (comb + allpass network) with optional gate. While it is awake
+     * it stays awake for at least fx_rv_left more samples, so each stretch
+     * of that length runs one filter at a time. */
+    for (unsigned i = 0; i < len; ) {
+        if (bus_vrb[i]) fx_rv_left = 8 * 1400;
+        if (fx_rv_left <= 0) { ++i; continue; }
+        unsigned e = len - i < (unsigned)fx_rv_left ? len : i + (unsigned)fx_rv_left;
+        for (unsigned j = i; j < e; ++j) bus_duck[j] = MULQ(bus_vrb[j], K_Q24(0.28), 24);   /* the input */
+        VS_NO_UNROLL
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            int32_t *acc = ch ? fx_r : fx_l;
+            for (unsigned j = i; j < e; ++j) acc[j] = 0;
+            VS_NO_UNROLL
+            for (unsigned k = 0; k < 4; ++k) {
+                const unsigned clen = comb_len[k] + (ch ? SPREAD : 0);
+                int16_t *b = comb_buf[ch][k];
+                unsigned ci = comb_i[ch][k];
+                int32_t lp = comb_lp[ch][k];
+                const int32_t damp = m.rv_damp, fb = m.rv_fb;
+                for (unsigned j = i; j < e; ) {
+                    unsigned stop = j + (clen - ci) < e ? j + (clen - ci) : e;   /* up to the wrap */
+                    for (; j < stop; ++j, ++ci) {
+                        int32_t o = (int32_t)b[ci] * 2048;
+                        lp = o + MULQ(lp - o, damp, 24);
+                        b[ci] = (int16_t)clampi32((bus_duck[j] + MULQ(lp, fb, 24)) >> 11, -32767, 32767);
+                        acc[j] += o;
+                    }
+                    if (ci >= clen) ci = 0;
+                }
+                comb_i[ch][k] = ci; comb_lp[ch][k] = lp;
+            }
+            VS_NO_UNROLL
+            for (unsigned k = 0; k < 2; ++k) {
+                const unsigned alen = ap_len[k] + (ch ? SPREAD : 0);
+                int16_t *b = ap_buf[ch][k];
+                unsigned ai = ap_i[ch][k];
+                for (unsigned j = i; j < e; ) {
+                    unsigned stop = j + (alen - ai) < e ? j + (alen - ai) : e;   /* up to the wrap */
+                    for (; j < stop; ++j, ++ai) {
+                        int32_t o = (int32_t)b[ai] * 2048;
+                        b[ai] = (int16_t)clampi32((acc[j] + (o >> 1)) >> 11, -32767, 32767);
+                        acc[j] = o - acc[j];
+                    }
+                    if (ai >= alen) ai = 0;
+                }
+                ap_i[ch][k] = ai;
+            }
+        }
+        for (unsigned j = i; j < e; ++j) {
+            int32_t vrb_in = bus_vrb[j];
+            if (j > i && vrb_in) fx_rv_left = 8 * 1400;
+            --fx_rv_left;
+            int32_t rl = fx_l[j], rr = fx_r[j];
+            if (m.rv_gate_hold) {
+                int32_t a = iabs(vrb_in);
+                gate_env = a > gate_env ? a : MULQ(gate_env, K_Q30(0.999), 30);
+                if (gate_env > K_Q24(0.004)) gate_timer = m.rv_gate_hold;
+                else if (gate_timer > 0) --gate_timer;
+                int32_t target = gate_timer > 0 ? Q24 : 0;
+                gate_gain += MULQ(target - gate_gain, target > gate_gain ? K_Q24(0.05) : K_Q24(0.004), 24);
+            } else gate_gain = Q24;
+            rl = MULQ(MULQ(rl, m.rv_ret, 24), gate_gain, 24);
+            rr = MULQ(MULQ(rr, m.rv_ret, 24), gate_gain, 24);
+            if (iabs(rl) > QUIET || iabs(rr) > QUIET) fx_rv_left = fx_rv_left > 2048 ? fx_rv_left : 2048;
+            bus_l[j] += rl; bus_r[j] += rr;
+            live[j] |= (rl | rr) != 0;
+        }
+        i = e;
+    }
+
+    /* master bus. Its dirt keeps no state, so it can go over the whole run
+     * first (a sample the bus then skips costs only time, and only if the
+     * run has some signal). */
+    if (m.d.mix) {
+        unsigned any = 0;
+        for (unsigned i = 0; i < len; ++i) any |= live[i];
+        if (any || master_left > 0 || stop_fading) {
+            int32_t g = (int32_t)(((int64_t)m.d.drive_q16 * (blast ? 4u * 65536u : 65536u)) >> 16);
+            dirt_run(&m.d, bus_l, len, g);
+            dirt_run(&m.d, bus_r, len, g);
+        }
+    }
+    for (unsigned i = 0; i < len; ++i) {
+        if (live[i]) master_left = 8192;
+        if (master_left <= 0 && !stop_fading) {          /* silent machine: skip the master bus */
+            out[2 * i] = out[2 * i + 1] = 0;
+            continue;
+        }
+        --master_left;
+        int32_t L = quantize(bus_l[i], m.d.shift), R = quantize(bus_r[i], m.d.shift);
+        master_lp_l += MULQ(L - master_lp_l, m.tone, 30);
+        master_lp_r += MULQ(R - master_lp_r, m.tone, 30);
+        L = master_lp_l; R = master_lp_r;
+        int32_t yl = L - mdc_xl + MULQ(mdc_yl, K_Q30(0.9995), 30); mdc_xl = L; mdc_yl = yl;
+        int32_t yr = R - mdc_xr + MULQ(mdc_yr, K_Q30(0.9995), 30); mdc_xr = R; mdc_yr = yr;
+        L = soft(MULQ(yl, m.out, 24)); R = soft(MULQ(yr, m.out, 24));
+        if (stop_fading) {
+            stop_gain = MULQ(stop_gain, VS_STOP_MUL_Q30, 30);
+            L = MULQ(L, stop_gain, 30); R = MULQ(R, stop_gain, 30);
+            if (stop_gain < (Q30 >> 11)) silence_all();     /* about -66 dB; only ever a run's last sample */
+        }
+        out[2 * i]     = MULQ(L, 8200000, 24);
+        out[2 * i + 1] = MULQ(R, 8200000, 24);
+
+        int32_t pk = iabs(L) > iabs(R) ? iabs(L) : iabs(R);
+        peak_hold = pk > peak_hold ? pk : MULQ(peak_hold, K_Q30(0.9999), 30);
+        if (++scope_div >= 6) {
+            scope_div = 0;
+            scope[scope_w] = (int8_t)clampi32(MULQ(L, 120, 24), -127, 127);
+            scope_w = (uint8_t)(scope_w + 1);
+        }
+    }
+}
 
 VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
 {
@@ -905,243 +1400,48 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
     drain_ring(&ring_ui);
     drain_ring(&ring_midi);
     int blast = (perf_mask & VS_PERF_BLAST) != 0;
-    static int32_t act_peak[VS_TRACKS];
     for (unsigned t = 0; t < VS_TRACKS; ++t) act_peak[t] = 0;
 
-    for (unsigned n = 0; n < frames; ++n) {
-        if (running) {
-            if (--countdown <= 0) {
-                int odd = (int)(tick & 1u);
-                int64_t sw = 65536 + (odd ? -m.swing_q16 : m.swing_q16);
-                current_step_len = (int)(((int64_t)m.step_q8 * sw) >> 24);
-                if (current_step_len < 32) current_step_len = 32;
-                countdown = current_step_len;
-                step_tick();
-                ++tick;
-            }
+    for (unsigned n = 0; n < frames; ) {
+        unsigned len = run_length(frames - n < SEG ? frames - n : SEG);
+        for (unsigned i = 0; i < (len ? len : 1u); ++i) {
+            bus_l[i] = bus_r[i] = bus_cho[i] = bus_dly[i] = bus_vrb[i] = 0;
         }
-        int32_t dry_l = 0, dry_r = 0, cho_in = 0, dly_in = 0, vrb_in = 0;
-        for (unsigned t = 0; t < VS_TRACKS; ++t) {
-            struct vs_voice *v = &voice[t];
-            if (v->ratchet_left > 0 && --v->ratchet_count <= 0) {
-                next_coef = v->vc;                          /* rolls keep the step's locks */
-                voice_trigger(t, (unsigned)v->ratchet_vel, 0, (unsigned)v->note);
-                --v->ratchet_left; v->ratchet_count = v->ratchet_every;
+        if (len) {
+            /* no event in the next len samples: each voice renders them in one go */
+            if (running) countdown -= (int)len;
+            for (unsigned t = 0; t < VS_TRACKS; ++t) {
+                struct vs_voice *v = &voice[t];
+                if (v->ratchet_left > 0) v->ratchet_count -= (int)len;
+                if (t == 0 || v->amp || v->nz_env || v->click) voice_run(t, len, blast);
             }
-            if (v->amp < ENV_FLOOR && v->nz_env < ENV_FLOOR && iabs(v->click) < CLICK_FLOOR) {
-                v->amp = v->nz_env = v->click = 0; continue;
-            }
-            const struct vs_coef *c = v->vc ? v->vc : &coef[t];
-            /* pitch */
-            int32_t pe = v->penv;
-            if (c->snap) {                                   /* SNAP: faster initial drop */
-                int32_t pe3 = MULQ(MULQ(pe, pe, 30), pe, 30);
-                pe += MULQ(c->snap, pe3 - pe, 24);
-            }
-            uint64_t mul = 65536u + (((uint64_t)c->pamt_q16 * (uint32_t)pe) >> 30);
-            uint64_t inc64 = ((((uint64_t)c->freq_inc * mul) >> 16) * v->pitch_mul) >> 16;
-            uint32_t inc = inc64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc64;
-            if (v->gate_left > 0 && --v->gate_left == 0) v->fade = FADE_Q30;
-            v->penv = MULQ(v->penv, c->pmul, 30);
-            /* modulator with feedback */
-            int32_t fb = MULQ((v->fb1 >> 1) + (v->fb2 >> 1), c->fdbk, 24);   /* turns, Q24 */
-            int32_t mo = lut_sin(v->mod + ((uint32_t)fb << 8));
-            v->fb2 = v->fb1; v->fb1 = mo;
-            v->mod += (uint32_t)(((uint64_t)inc * c->ratio_q16) >> 16);
-            int32_t pm = MULQ(mo, MULQ(c->index, v->mod_env >> 6, 24), 24);  /* turns, Q24 */
-            v->mod_env = MULQ(v->mod_env, c->fmmul, 30);
-            int32_t car = lut_sin(v->car + ((uint32_t)pm << 8));
-            v->car += inc;
-            /* noise */
-            int32_t w = white(), src = w;
-            if (c->nz_type == VS_N_METAL) {
-                int sum = 0;
-                for (unsigned k = 0; k < 6; ++k) {
-                    v->metal[k] += (uint32_t)(((uint64_t)c->metal_inc[k] * v->pitch_mul) >> 16);
-                    sum += (v->metal[k] >> 31) ? 1 : -1;
+        } else {
+            /* an event is due: this one sample goes exactly as the events fall */
+            len = 1;
+            if (running) {
+                if (--countdown <= 0) {
+                    int odd = (int)(tick & 1u);
+                    int64_t sw = 65536 + (odd ? -m.swing_q16 : m.swing_q16);
+                    current_step_len = (int)(((int64_t)m.step_q8 * sw) >> 24);
+                    if (current_step_len < 32) current_step_len = 32;
+                    countdown = current_step_len;
+                    step_tick();
+                    ++tick;
                 }
-                src = sum * 2796203;                             /* sum / 6 */
-            } else if (c->nz_type == VS_N_RING) src = MULQ(MULQ(w, car, 24), K_Q24(1.5), 24);
-            v->nz_lp += MULQ(src - v->nz_lp, c->nz_a, 30);
-            int32_t nz = c->nz_hp ? src - v->nz_lp : v->nz_lp;
-            int32_t x = MULQ(car, v->amp, 30) + MULQ(MULQ(nz, c->noise, 24), v->nz_env, 30)
-                      + MULQ(w, v->click, 24);
-            if (c->sub) {
-                v->sub_ph += inc >> 1;
-                x += MULQ(MULQ(lut_sin(v->sub_ph), c->sub, 24), v->amp, 30);
             }
-            if (v->hold_left > 0) { --v->hold_left; v->amp = MULQ(v->amp, v->fade, 30); }   /* HOLD */
-            else v->amp = MULQ(MULQ(v->amp, c->amul, 30), v->fade, 30);
-            v->nz_env = MULQ(MULQ(v->nz_env, c->nzmul, 30), v->fade, 30);
-            v->click = MULQ(v->click, VS_CLICK_MUL_Q30, 30);
-            /* dirt: shaper, then bits/rate */
-            x = dirt_static(&c->d, x, blast ? v->drive_boost * 3u : v->drive_boost);
-            if (c->d.hold > 1 || c->d.shift) {
-                if (--v->crush_n <= 0) { v->crush_n = c->d.hold; v->crush_v = quantize(x, c->d.shift); }
-                x = v->crush_v;
-            }
-            {   /* TONE + RES */
-                int32_t v3 = x - v->ic2;
-                int32_t v1 = MULQ(c->svf_a1, v->ic1, 28) + MULQ(c->svf_a2, v3, 28);
-                int32_t v2 = v->ic2 + MULQ(c->svf_a2, v->ic1, 28) + MULQ(c->svf_a3, v3, 28);
-                v->ic1 = 2 * v1 - v->ic1;
-                v->ic2 = 2 * v2 - v->ic2;
-                x = v2;
-            }
-            /* BASS: low shelf, the band under ~120 Hz added back in */
-            if (c->bass) {
-                v->bass_lp += MULQ(x - v->bass_lp, K_Q30(0.016953), 30);
-                x += MULQ(v->bass_lp, c->bass, 24);
-            }
-            /* DC blocker (rectifiers and fuzz leave offset) */
-            int32_t y = x - v->dc_x + MULQ(v->dc_y, K_Q30(0.999), 30);
-            v->dc_x = x; v->dc_y = y; x = y;
-            int32_t g = MULQ(MULQ(c->level, v->gain, 24), K_Q24(0.42), 24);
-            g = MULQ(g, Q24 + MULQ(c->punch, v->penv >> 6, 24), 24);
-            if (t != 0) g = MULQ(g, Q24 - MULQ(c->duck, duck_env >> 6, 24), 24);
-            x = MULQ(x, g, 24);
-            dry_l += MULQ(x, c->pan_l, 24); dry_r += MULQ(x, c->pan_r, 24);
-            cho_in += MULQ(x, c->cho, 24); dly_in += MULQ(x, c->dly, 24); vrb_in += MULQ(x, c->vrb, 24);
-            int32_t a = v->amp > v->nz_env ? v->amp : v->nz_env;
-            if (a > act_peak[t]) act_peak[t] = a;
-            if (t == 0) {
-                if (v->amp > duck_env) duck_env = v->amp; else duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
-            }
-        }
-        if (voice[0].amp <= 0) duck_env = MULQ(duck_env, VS_DUCK_REL_Q30, 30);
-
-        /* keep each effect awake while it has input, then for its tail */
-        if (cho_in) fx_cho_left = 2 * CHO_SIZE;
-        if (dly_in) fx_dly_left = 2 * DLY_SPAN;
-        if (vrb_in) fx_rv_left = 8 * 1400;
-        if (dry_l | dry_r) master_left = 8192;
-        int32_t cl = 0, cr = 0, dl = 0, dr = 0, rl = 0, rr = 0;
-        if (fx_cho_left > 0) {
-        --fx_cho_left;
-
-        /* chorus: two modulated taps */
-        cho_buf[cho_w] = (int16_t)clampi32(cho_in >> 10, -32767, 32767);
-        cho_lfo += m.ch_rate;
-        {
-            int32_t s1 = lut_sin(cho_lfo), s2 = lut_sin(cho_lfo + m.ch_width);
-            uint32_t d1 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s1) >> 1, 24);
-            uint32_t d2 = (220u << 16) + (uint32_t)MULQ(m.ch_depth_q16, (Q24 + s2) >> 1, 24);
-            uint32_t r1 = ((cho_w + CHO_SIZE) << 16) - d1, r2 = ((cho_w + CHO_SIZE) << 16) - d2;
-            uint32_t i1 = r1 >> 16, i2 = r2 >> 16;
-            int32_t f1 = (int32_t)(r1 & 0xffffu), f2 = (int32_t)(r2 & 0xffffu);
-            int32_t a1 = cho_buf[i1 & (CHO_SIZE - 1)], b1 = cho_buf[(i1 + 1) & (CHO_SIZE - 1)];
-            int32_t a2 = cho_buf[i2 & (CHO_SIZE - 1)], b2 = cho_buf[(i2 + 1) & (CHO_SIZE - 1)];
-            cl = MULQ((a1 + (((b1 - a1) * f1) >> 16)) * 1024, m.ch_ret, 24);
-            cr = MULQ((a2 + (((b2 - a2) * f2) >> 16)) * 1024, m.ch_ret, 24);
-        }
-        cho_w = (cho_w + 1) & (CHO_SIZE - 1);
-        }
-
-        /* ping-pong delay with dirty feedback */
-        if (fx_dly_left > 0) {
-            --fx_dly_left;
-            int32_t diff = (int32_t)(m.dl_target_q16 - dly_cur);
-            dly_cur += (uint32_t)(diff >> 11);
-            /* read position in full-rate samples (Q16), mapped onto the 1/8-rate line */
-            uint32_t wpos = ((dly_w * DLY_DECIM + dly_phase) << 16);
-            uint32_t rp = (wpos - dly_cur) & ((DLY_SPAN << 16) - 1u);
-            uint32_t pd = rp / DLY_DECIM;
-            uint32_t i = pd >> 16; int32_t f = (int32_t)(pd & 0xffffu);
-            int32_t l0 = tab_dly_dec_q24[(uint8_t)dly_l[i & (DLY_SIZE - 1)]];
-            int32_t l1 = tab_dly_dec_q24[(uint8_t)dly_l[(i + 1) & (DLY_SIZE - 1)]];
-            int32_t r0 = tab_dly_dec_q24[(uint8_t)dly_r[i & (DLY_SIZE - 1)]];
-            int32_t r1 = tab_dly_dec_q24[(uint8_t)dly_r[(i + 1) & (DLY_SIZE - 1)]];
-            dl = l0 + MULQ(l1 - l0, f, 16);
-            dr = r0 + MULQ(r1 - r0, f, 16);
-            dly_lp_l += MULQ(dr - dly_lp_l, m.dl_tone, 30);
-            dly_lp_r += MULQ(dl - dly_lp_r, m.dl_tone, 30);
-            int32_t wl = MULQ(soft(MULQ(dly_in + MULQ(dly_lp_l, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
-            int32_t wr = MULQ(soft(MULQ(MULQ(dly_lp_r, m.dl_fdbk, 24), m.dl_dirt_q16, 16)), m.dl_dirt_inv, 24);
-            dly_acc_l += wl >> 3; dly_acc_r += wr >> 3;   /* average 8 samples */
-            if (++dly_phase == DLY_DECIM) {
-                dly_l[dly_w] = dly_enc(dly_acc_l);
-                dly_r[dly_w] = dly_enc(dly_acc_r);
-                dly_w = (dly_w + 1) & (DLY_SIZE - 1);
-                dly_acc_l = dly_acc_r = 0; dly_phase = 0;
-            }
-            /* echoes arrive in bursts one delay-time apart: stay awake a full span */
-            if (iabs(dl) > QUIET || iabs(dr) > QUIET) fx_dly_left = 2 * DLY_SPAN;
-        }
-
-        /* reverb (comb + allpass network) with optional gate */
-        if (fx_rv_left > 0) {
-            --fx_rv_left;
-            int32_t in = MULQ(vrb_in, K_Q24(0.28), 24);
-            for (unsigned ch = 0; ch < 2; ++ch) {
-                int32_t acc = 0;
-                for (unsigned k = 0; k < 4; ++k) {
-                    unsigned len = comb_len[k] + (ch ? SPREAD : 0);
-                    int16_t *b = comb_buf[ch][k];
-                    unsigned i = comb_i[ch][k];
-                    int32_t o = (int32_t)b[i] * 2048;
-                    comb_lp[ch][k] = o + MULQ(comb_lp[ch][k] - o, m.rv_damp, 24);
-                    b[i] = (int16_t)clampi32((in + MULQ(comb_lp[ch][k], m.rv_fb, 24)) >> 11, -32767, 32767);
-                    comb_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
-                    acc += o;
+            for (unsigned t = 0; t < VS_TRACKS; ++t) {
+                struct vs_voice *v = &voice[t];
+                if (v->ratchet_left > 0 && --v->ratchet_count <= 0) {
+                    next_coef = v->vc;                      /* rolls keep the step's locks */
+                    voice_trigger(t, (unsigned)v->ratchet_vel, 0, (unsigned)v->note);
+                    --v->ratchet_left; v->ratchet_count = v->ratchet_every;
                 }
-                for (unsigned k = 0; k < 2; ++k) {
-                    unsigned len = ap_len[k] + (ch ? SPREAD : 0);
-                    int16_t *b = ap_buf[ch][k];
-                    unsigned i = ap_i[ch][k];
-                    int32_t o = (int32_t)b[i] * 2048;
-                    b[i] = (int16_t)clampi32((acc + (o >> 1)) >> 11, -32767, 32767);
-                    acc = o - acc;
-                    ap_i[ch][k] = (i + 1 >= len) ? 0 : i + 1;
-                }
-                if (ch) rr = acc; else rl = acc;
+                if (t == 0 || v->amp || v->nz_env || v->click) voice_run(t, 1, blast);
             }
-            if (m.rv_gate_hold) {
-                int32_t a = iabs(vrb_in);
-                gate_env = a > gate_env ? a : MULQ(gate_env, K_Q30(0.999), 30);
-                if (gate_env > K_Q24(0.004)) gate_timer = m.rv_gate_hold;
-                else if (gate_timer > 0) --gate_timer;
-                int32_t target = gate_timer > 0 ? Q24 : 0;
-                gate_gain += MULQ(target - gate_gain, target > gate_gain ? K_Q24(0.05) : K_Q24(0.004), 24);
-            } else gate_gain = Q24;
-            rl = MULQ(MULQ(rl, m.rv_ret, 24), gate_gain, 24);
-            rr = MULQ(MULQ(rr, m.rv_ret, 24), gate_gain, 24);
-            if (iabs(rl) > QUIET || iabs(rr) > QUIET) fx_rv_left = fx_rv_left > 2048 ? fx_rv_left : 2048;
         }
 
-        if (cl | cr | dl | dr | rl | rr) master_left = 8192;
-        if (master_left <= 0 && !stop_fading) {          /* silent machine: skip the master bus */
-            out[2 * n] = out[2 * n + 1] = 0;
-            continue;
-        }
-        --master_left;
-
-        /* master bus */
-        int32_t L = dry_l + cl + dl + rl;
-        int32_t R = dry_r + cr + dr + rr;
-        uint32_t boost = blast ? 4u * 65536u : 65536u;
-        L = quantize(dirt_static(&m.d, L, boost), m.d.shift);
-        R = quantize(dirt_static(&m.d, R, boost), m.d.shift);
-        master_lp_l += MULQ(L - master_lp_l, m.tone, 30);
-        master_lp_r += MULQ(R - master_lp_r, m.tone, 30);
-        L = master_lp_l; R = master_lp_r;
-        int32_t yl = L - mdc_xl + MULQ(mdc_yl, K_Q30(0.9995), 30); mdc_xl = L; mdc_yl = yl;
-        int32_t yr = R - mdc_xr + MULQ(mdc_yr, K_Q30(0.9995), 30); mdc_xr = R; mdc_yr = yr;
-        L = soft(MULQ(yl, m.out, 24)); R = soft(MULQ(yr, m.out, 24));
-        if (stop_fading) {
-            stop_gain = MULQ(stop_gain, VS_STOP_MUL_Q30, 30);
-            L = MULQ(L, stop_gain, 30); R = MULQ(R, stop_gain, 30);
-            if (stop_gain < (Q30 >> 11)) silence_all();     /* about -66 dB */
-        }
-        out[2 * n]     = MULQ(L, 8200000, 24);
-        out[2 * n + 1] = MULQ(R, 8200000, 24);
-
-        int32_t pk = iabs(L) > iabs(R) ? iabs(L) : iabs(R);
-        peak_hold = pk > peak_hold ? pk : MULQ(peak_hold, K_Q30(0.9999), 30);
-        if (++scope_div >= 6) {
-            scope_div = 0;
-            scope[scope_w] = (int8_t)clampi32(MULQ(L, 120, 24), -127, 127);
-            scope_w = (uint8_t)(scope_w + 1);
-        }
+        fx_run(out + 2 * n, len, blast);
+        n += len;
     }
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
         int32_t a = act_peak[t] >> 22;                      /* Q30 -> 0..256 */
