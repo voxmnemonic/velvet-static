@@ -101,6 +101,14 @@ jobs:
             $od = Join-Path $env:FM1_PI32_TOOLCHAIN 'bin\llvm-objdump.exe'
             if (Test-Path $od) {
               $dis = & $od -d --no-show-raw-insn $elf 2>$null
+              # Keep the audio path's machine code: instruction counts per
+              # function are the closest thing to a cycle count we have off-device.
+              New-Item -ItemType Directory -Force diag | Out-Null
+              $keep = $false
+              $dis | ForEach-Object {
+                if ($_ -match '^[0-9a-f]+ <([^>]+)>:') { $keep = $Matches[1] -in @('vs_render','voice_run','shaper','soft','voice_trigger','fx_run','fm1_audio_irq') }
+                if ($keep) { $_ }
+              } | Set-Content diag/audio-disasm.txt
               $in = $false; $calls = @{}
               foreach ($l in $dis) {
                 if ($l -match '^[0-9a-f]+ <vs_render>:') { $in = $true; continue }
