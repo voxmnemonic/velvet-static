@@ -106,7 +106,8 @@ jobs:
               New-Item -ItemType Directory -Force diag | Out-Null
               $keep = $false
               $dis | ForEach-Object {
-                if ($_ -match '^[0-9a-f]+ <([^>]+)>:') { $keep = $Matches[1] -in @('vs_render','voice_run','shaper','soft','voice_trigger','fx_run','fm1_audio_irq') }
+                # pi32v2 objdump heads each function with a bare "name:" line
+                if ($_ -match '^([A-Za-z_][\w.]*):\s*$') { $keep = $Matches[1] -in @('vs_render','voice_run','shaper','soft','fx_run') }
                 if ($keep) { $_ }
               } | Set-Content diag/audio-disasm.txt
               Write-Host '--- audio-path machine code (diag/audio-disasm.txt):'
@@ -115,7 +116,6 @@ jobs:
                 & $od --version | Select-Object -First 8 | ForEach-Object { Write-Host $_ }
                 Write-Host "objdump printed $($dis.Count) lines; the first ones:"
                 $dis | Select-Object -First 15 | ForEach-Object { Write-Host $_ }
-                & $od -d --no-show-raw-insn --disassemble-symbols=voice_run $elf 2>&1 | Select-Object -First 400 | ForEach-Object { Write-Host $_ }
               }
               $in = $false; $calls = @{}
               foreach ($l in $dis) {

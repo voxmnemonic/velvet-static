@@ -244,8 +244,8 @@ VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
 {
     int type = d->type; int32_t s = d->shape;
     if (type == VS_D_SOFT) {
-        int32_t a = soft(x), b = clampi32(x, -Q24, Q24);
-        return a + MULQ(b - a, s, 24);
+        int32_t a = soft(x);
+        return s ? a + MULQ(clampi32(x, -Q24, Q24) - a, s, 24) : a;   /* SHAPE 0: plain soft clip */
     }
     if (type == VS_D_HARD) return clampi32(deadzone(x, d->dz_t, d->dz_inv), -Q24, Q24);
     if (type == VS_D_FOLD) {
@@ -254,8 +254,8 @@ VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
         return y < (Q24 >> 1) ? 4 * y - Q24 : 3 * Q24 - 4 * y;
     }
     if (type == VS_D_RECT) {
-        int32_t h = x > 0 ? x : 0, f = iabs(x);
-        return soft(2 * (h + MULQ(f - h, s, 24)));
+        int32_t h = x > 0 ? x : 0;
+        return soft(2 * (s ? h + MULQ(iabs(x) - h, s, 24) : h));
     }
     if (type == VS_D_FUZZ) {
         int32_t y = deadzone(x, d->dz_t, d->dz_inv);
@@ -264,7 +264,7 @@ VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
     }
     int32_t a = iabs(x); if (a > Q24) a = Q24;
     int32_t r = root(a);
-    r = r + MULQ(root(r) - r, s, 24);
+    if (s) r = r + MULQ(root(r) - r, s, 24);
     return x < 0 ? -r : r;
 }
 VS_INLINE int32_t dirt_static(const struct vs_dirt *d, int32_t x, uint32_t boost_q16)
@@ -923,6 +923,7 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
         const uint32_t pitch_mul = v->pitch_mul;
         uint64_t inc0_64 = ((uint64_t)freq_inc * pitch_mul) >> 16;      /* the pitch once P.DEC has ended */
         const uint32_t inc0 = inc0_64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc0_64;
+        const uint32_t mod_step0 = (uint32_t)(((uint64_t)inc0 * ratio) >> 16);
         const int32_t gbase = MULQ(MULQ(c->level, v->gain, 24), K_Q24(0.42), 24);
         uint32_t metal_ph[6], metal_step[6];
         if (nz_type == VS_N_METAL)
@@ -936,7 +937,7 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
                 amp = nz_env = click = 0; break;            /* died: silent for the rest of the run */
             }
             /* pitch */
-            uint32_t inc = inc0;
+            uint32_t inc = inc0, mod_step = mod_step0;
             if (penv) {
                 int32_t pe = penv;
                 if (snap) {                                 /* SNAP: faster initial drop */
@@ -947,6 +948,7 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
                 uint32_t mul = 65536u + (uint32_t)(((uint64_t)pamt * (uint32_t)pe) >> 30);
                 uint64_t inc64 = ((((uint64_t)freq_inc * mul) >> 16) * pitch_mul) >> 16;
                 inc = inc64 > 0x7fffffffu ? 0x7fffffffu : (uint32_t)inc64;
+                mod_step = (uint32_t)(((uint64_t)inc * ratio) >> 16);
                 penv = MULQ(penv, pmul, 30);
             }
             if (gate_left > 0 && --gate_left == 0) fade = FADE_Q30;
@@ -954,7 +956,7 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
             int32_t fb = fdbk ? MULQ((fb1 >> 1) + (fb2 >> 1), fdbk, 24) : 0;   /* turns, Q24 */
             int32_t mo = lut_sin(mod_ph + ((uint32_t)fb << 8));
             fb2 = fb1; fb1 = mo;
-            mod_ph += (uint32_t)(((uint64_t)inc * ratio) >> 16);
+            mod_ph += mod_step;
             int32_t pm = 0;
             if (mod_env) {
                 pm = MULQ(mo, MULQ(index, mod_env >> 6, 24), 24);           /* turns, Q24 */
