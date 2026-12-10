@@ -140,6 +140,15 @@ int main(void)
         in.keys = 1u << 0; step(); in.keys = 0; step();
         if (((vs_state()->fx_on ^ f0) & 1u) == 0) { printf("FAIL: SENDS key toggles routing\n"); return 1; } }
     press_button(VS_B_LFO);
+    /* GLO twice: SONG. Add an entry, set its bars, song mode on */
+    press_button(VS_B_GLO); press_button(VS_B_GLO);
+    {   int before = vs_state()->song_len;
+        in.keys = 1u << 0; step(); in.keys = 0; step();                 /* key 1: ADD */
+        in.enc[4] = 2; step(); in.enc[4] = 0;                            /* K3: bars + */
+        in.keys = 1u << 4; step(); in.keys = 0; step();                 /* key 3: SONG MODE */
+        if (vs_state()->song_len != before + 1 || !vs_state()->song_on) { printf("FAIL: SONG page add / mode\n"); return 1; } }
+    tick_ms(300); dump("song");
+    press_button(VS_B_GLO);
     printf("ok\n");
     return 0;
 }

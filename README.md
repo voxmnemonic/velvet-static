@@ -88,6 +88,15 @@ FX pages (FX button):
   - A moth crosses the panel now and then.
   - SAVE gets a reply.
 
+## Song mode
+
+GLO, then GLO again, opens SONG: a list of up to 64 entries, each a pattern and how many 16-step bars it plays (1–64).
+
+- K1 picks the entry, K2 its pattern, K3 its bars, K4 whether the song loops or stops at the end.
+- White keys: 1 ADD (a copy of the entry, after it; on an empty song, the current pattern), 2 DELETE, 3 SONG MODE on/off, 4 START HERE (PLAY starts the song from this entry).
+- With song mode on, PLAY starts the song and it moves to the next entry on the bar line. The grid shows SONG entry.bar beside the pattern number. The page shows the total bars and running time at the current tempo.
+- The song is saved with the project (v8; older saves load with an empty song). New projects start with a four-entry demo song, switched off.
+
 ## Sequencer
 
 - 16 patterns × 8 tracks × up to 64 steps. Each track has its own length (1–64), so tracks drift against each other.

@@ -5,7 +5,7 @@
 #include "vs_gfx.h"
 #include "../engine/vs_engine.h"
 
-enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER, VIEW_BASS, VIEW_MIX, VIEW_SENDS };
+enum { VIEW_BOOT, VIEW_SEQ, VIEW_SOUND, VIEW_FX, VIEW_GLO, VIEW_FILE, VIEW_USHER, VIEW_BASS, VIEW_MIX, VIEW_SENDS, VIEW_SONG };
 
 static const uint8_t white_keys[16] = { 0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26 };
 static const uint8_t black_keys[11] = { 1,3,5,8,10,13,15,17,20,22,25 };
@@ -66,6 +66,7 @@ static struct {
     uint32_t lfo_at; uint8_t lfo_used, possessed;
     /* the man in the well keeps his own clock, which runs only while the pattern plays */
     uint32_t well_t, well_last; uint8_t well_verse;
+    int song_cur, song_top; uint8_t song_from;        /* SONG page: cursor, scroll, start entry */
 } ui;
 
 /* Boot fire: third-resolution heat field (3x3 screen pixels per cell), 0..15 */
@@ -206,6 +207,40 @@ static void possess(int on, uint32_t now)
     ui.possessed = (uint8_t)on;
 }
 
+/* ---------------- SONG page ---------------- */
+static void song_action(int key, uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    int c = ui.song_cur;
+    if (key == 0) {                                   /* ADD: a copy of this entry after it */
+        if (s->song_len >= VS_SONG_LEN) { vs_ui_notice("SONG FULL (64)", now, 1000); return; }
+        struct vs_song_step e;
+        if (s->song_len) e = s->song[c];
+        else {                                         /* the first: this pattern, its longest track */
+            int bars = 1;
+            for (int t = 0; t < VS_TRACKS; ++t) { int b = (track_len(t) + 15) / 16; if (b > bars) bars = b; }
+            e.pattern = s->current; e.bars = (uint8_t)bars;
+        }
+        int at = s->song_len ? c + 1 : 0;
+        for (int i = s->song_len; i > at; --i) s->song[i] = s->song[i - 1];
+        s->song[at] = e; ++s->song_len; ui.song_cur = at;
+        vs_ui_notice("ADDED", now, 700);
+    } else if (key == 1) {                            /* DELETE this entry */
+        if (!s->song_len) return;
+        for (int i = c; i + 1 < s->song_len; ++i) s->song[i] = s->song[i + 1];
+        --s->song_len;
+        if (ui.song_cur >= s->song_len && ui.song_cur) --ui.song_cur;
+        vs_ui_notice("REMOVED", now, 700);
+    } else if (key == 2) {                            /* SONG MODE on / off */
+        s->song_on = !s->song_on;
+        vs_ui_notice(s->song_on ? "SONG MODE ON" : "SONG MODE OFF", now, 1000);
+    } else {                                          /* PLAY starts here */
+        ui.song_from = (uint8_t)c; vs_song_from((unsigned)c);
+        char b[24], n[4]; scopy(b, "PLAY STARTS AT ", sizeof b); sint(n, c + 1, 2); scat(b, n, sizeof b);
+        vs_ui_notice(b, now, 1000);
+    }
+}
+
 /* ---------------- FILES page ---------------- */
 static const char name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-#";
 
@@ -309,7 +344,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
         if (ui.view == VIEW_FX) ui.fx_page = (ui.fx_page + 1) % N_FX;
         ui.view = VIEW_FX;
     }
-    if (press & (1u << VS_B_GLO)) ui.view = VIEW_GLO;
+    if (press & (1u << VS_B_GLO)) ui.view = ui.view == VIEW_GLO ? VIEW_SONG : VIEW_GLO;   /* GLO again: SONG */
     /* SCL / ARP: a quick tap on its own opens BASS / MIXER (tap again: grid) */
     if (press & (1u << VS_B_SCL)) { ui.scl_at = now; ui.scl_used = 0; }
     if (press & (1u << VS_B_ARP)) { ui.arp_at = now; ui.arp_used = 0; }
@@ -387,6 +422,7 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
     for (int i = 0; i < 16; ++i) {
         if (!(kpress >> white_keys[i] & 1u)) continue;
         if (ui.view == VIEW_FILE) { if (i < 4) file_action(i, now); }
+        else if (ui.view == VIEW_SONG && !held) { if (i < 4) song_action(i, now); }
         else if (ui.view == VIEW_SENDS && !held) {             /* keys 1-8: that track to the FX, or not */
             if (i < VS_TRACKS) {
                 int on = !(st->fx_on >> i & 1u);
@@ -469,6 +505,21 @@ void vs_ui_update(const struct vs_input *in, uint32_t now)
             if (p >= VS_CHO && p <= VS_VRB && d > 0 && !(st->fx_on >> ui.track & 1u)) {
                 vs_fx_route((unsigned)ui.track, 1);
                 vs_ui_notice("FX ON", now, 900);
+            }
+        } else if (ui.view == VIEW_SONG) {
+            struct vs_song_step *e = &st->song[ui.song_cur];
+            int dd = d > 0 ? 1 : -1;
+            if (k == 0) {                                      /* K1: which entry */
+                ui.song_cur += dd;
+                if (ui.song_cur < 0) ui.song_cur = 0;
+                if (ui.song_cur >= st->song_len) ui.song_cur = st->song_len ? st->song_len - 1 : 0;
+            } else if (k == 1 && st->song_len) {               /* K2: its pattern */
+                e->pattern = (uint8_t)((e->pattern + dd + VS_PATTERNS) % VS_PATTERNS);
+            } else if (k == 2 && st->song_len) {               /* K3: its bars */
+                int b = e->bars + dd; e->bars = (uint8_t)(b < 1 ? 1 : (b > 64 ? 64 : b));
+            } else if (k == 3) {                               /* K4: loop or stop at the end */
+                st->song_stop = d > 0;
+                vs_ui_notice(st->song_stop ? "SONG ENDS: STOP" : "SONG ENDS: LOOP", now, 900);
             }
         } else if (ui.view == VIEW_SENDS) {                    /* K4: track */
             ui.track = (ui.track + (d > 0 ? 1 : -1) + VS_TRACKS) % VS_TRACKS;
@@ -1025,6 +1076,9 @@ static void draw_seq(uint32_t now)
     struct vs_pattern *p = pat();
     char b[40], n[8];
     scopy(b, "PAT ", sizeof b); sint(n, s->current + 1, 2); scat(b, n, sizeof b);
+    {   unsigned se, sb; vs_song_status(&se, &sb);
+        if (se != 0xffu) { scat(b, "  SONG ", sizeof b); sint(n, (int)se + 1, 1); scat(b, n, sizeof b);
+                           scat(b, ".", sizeof b); sint(n, (int)sb + 1, 1); scat(b, n, sizeof b); } }
     if (vs_pattern_pending() != 0xff && ((now / 200) & 1)) {
         scat(b, ">", sizeof b); sint(n, (int)vs_pattern_pending() + 1, 2); scat(b, n, sizeof b);
     }
@@ -1269,6 +1323,51 @@ static void draw_sends(uint32_t now)
     footer(now, "KEYS 1-8 ON/OFF  K1-3 C D R");
 }
 
+static void draw_song(uint32_t now)
+{
+    struct vs_state *s = vs_state();
+    unsigned pe, pb; vs_song_status(&pe, &pb);
+    vs_gfx_text(CX0 + 4, 24, "SONG", C_B4, 2);
+    const char *mode = s->song_on ? (s->song_stop ? "ON  STOPS" : "ON  LOOPS") : "OFF";
+    vs_gfx_text(CX1 - 4 - vs_gfx_text_width(mode, 1), 30, mode, s->song_on ? C_RED : C_V6, 1);
+    /* the list, ten rows, scrolled to the cursor */
+    int focus = ui.song_cur;
+    if (focus < ui.song_top) ui.song_top = focus;
+    if (focus >= ui.song_top + 10) ui.song_top = focus - 9;
+    int total = 0;
+    for (int i = 0; i < s->song_len; ++i) total += s->song[i].bars;
+    for (int r = 0; r < 10; ++r) {
+        int i = ui.song_top + r, y = 48 + r * 14;
+        if (i >= s->song_len) {
+            if (i == 0) vs_gfx_text(CX0 + 8, y + 3, "EMPTY: KEY 1 ADDS THIS PATTERN", C_V6, 1);
+            break;
+        }
+        const struct vs_song_step *e = &s->song[i];
+        int cur = i == ui.song_cur, play = (unsigned)i == pe;
+        if (cur) vs_gfx_rect(CX0 + 4, y, CX1 - CX0 - 8, 13, C_V2);
+        char b[24], n[4];
+        sint(n, i + 1, 2); vs_gfx_text(CX0 + 8, y + 3, n, i == ui.song_from ? C_RED : C_V7, 1);
+        if (play) vs_gfx_text(CX0 + 24, y + 3, ">", C_FLASH, 1);
+        scopy(b, "PAT ", sizeof b); sint(n, e->pattern + 1, 2); scat(b, n, sizeof b);
+        vs_gfx_text(CX0 + 36, y + 3, b, cur ? C_FLASH : C_B3, 1);
+        sint(n, e->bars, 1); scopy(b, "X", sizeof b); scat(b, n, sizeof b); scat(b, e->bars == 1 ? " BAR" : " BARS", sizeof b);
+        vs_gfx_text(CX0 + 92, y + 3, b, cur ? C_B4 : C_B2, 1);
+        int bw = 60, x = CX1 - 8 - bw;                 /* bars: progress while it plays */
+        vs_gfx_rect(x, y + 4, bw, 5, C_BLACK);
+        if (play) vs_gfx_rect(x, y + 4, (int)(pb + 1) * bw / e->bars, 5, C_RED);
+        else vs_gfx_rect(x, y + 4, (e->bars > 16 ? 16 : e->bars) * bw / 16, 5, C_V5);   /* a full bar = 16 */
+    }
+    /* length at this tempo */
+    char b[32], n[8];
+    int secs = total * 240 / (s->mparam[VS_M_TEMPO] ? s->mparam[VS_M_TEMPO] : 120);
+    sint(n, s->song_len, 1); scopy(b, n, sizeof b); scat(b, s->song_len == 1 ? " ENTRY  " : " ENTRIES  ", sizeof b);
+    sint(n, total, 1); scat(b, n, sizeof b); scat(b, " BARS  ", sizeof b);
+    sint(n, secs / 60, 1); scat(b, n, sizeof b); scat(b, ":", sizeof b); sint(n, secs % 60, 2); scat(b, n, sizeof b);
+    vs_gfx_text(CX0 + 8, 192, b, C_B3, 1);
+    vs_gfx_text(CX0 + 8, 204, "K1 ENTRY K2 PAT K3 BARS K4 END", C_V7, 1);
+    footer(now, "1 ADD 2 DEL 3 ON/OFF 4 START HERE");
+}
+
 static void draw_glo(uint32_t now)
 {
     struct vs_state *s = vs_state();
@@ -1377,6 +1476,7 @@ void vs_ui_draw(uint32_t now)
     case VIEW_BASS: draw_faders(now, 0); break;
     case VIEW_MIX: draw_faders(now, 1); break;
     case VIEW_SENDS: draw_sends(now); break;
+    case VIEW_SONG: draw_song(now); break;
     case VIEW_USHER: draw_room(now); break;
     default: draw_glo(now); break;
     }
@@ -1395,7 +1495,7 @@ void vs_ui_leds(uint8_t out[41])
     out[VS_B_SEQ] = ui.view == VIEW_SEQ;
     out[VS_B_ENV] = ui.view == VIEW_SOUND;
     out[VS_B_FX] = ui.view == VIEW_FX;
-    out[VS_B_GLO] = ui.view == VIEW_GLO;
+    out[VS_B_GLO] = ui.view == VIEW_GLO || (ui.view == VIEW_SONG && (ui.frame & 4u));
     out[VS_B_SAVE] = ui.view == VIEW_FILE;
     out[VS_B_HOME] = ui.view == VIEW_USHER;
     out[VS_B_SCL] = ui.view == VIEW_BASS;

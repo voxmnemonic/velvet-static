@@ -22,7 +22,7 @@ enum vs_color {
 extern uint8_t vs_fb[VS_W * VS_H];
 /* One scratch block shared by things that never run at the same time:
  * the boot fire (boot only) and the platform's save/load copy. */
-#define VS_SCRATCH_BYTES 9728
+#define VS_SCRATCH_BYTES 9856
 extern uint8_t vs_scratch[VS_SCRATCH_BYTES];
 
 /* Effects applied while converting rows (scanlines, roll bar, flicker). */

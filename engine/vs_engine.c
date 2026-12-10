@@ -160,6 +160,7 @@ static struct vs_ring ring_ui, ring_midi;
 static volatile int run_request = -1;
 static volatile unsigned perf_mask;
 static volatile uint8_t pattern_pending = 0xff;
+static volatile uint8_t song_pos, song_bar, song_from;   /* song: entry playing, bars into it, PLAY start */
 static volatile uint8_t flash_busy;
 static volatile int8_t curve_target = -2;
 
@@ -398,7 +399,14 @@ void vs_locks_prepare(void)
 {
     static unsigned rr;
     uint32_t T = running ? tick : 0;                        /* the next step to play */
-    unsigned pi = (pattern_pending != 0xff && (T & 15u) == 0) ? pattern_pending : st.current;
+    unsigned pi = st.current;
+    if (st.song_on && st.song_len) {                        /* the song may be about to move on */
+        unsigned sp = song_pos < st.song_len ? song_pos : 0;
+        if (!running) pi = st.song[song_from < st.song_len ? song_from : 0].pattern;
+        else if (T && (T & 15u) == 0 && song_bar + 1u >= st.song[sp].bars) pi = st.song[(sp + 1u) % st.song_len].pattern;
+    }
+    if (pattern_pending != 0xff && (T & 15u) == 0) pi = pattern_pending;
+    pi %= VS_PATTERNS;
     const struct vs_pattern *p = &st.pattern[pi];
     const struct vs_lock *l = st.lock[pi];
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
@@ -573,6 +581,10 @@ void vs_engine_load_defaults(void)
     st.fx_on = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7);   /* SNAR TOM PLCK STMP to the FX */
     for (unsigned q = 0; q < VS_PATTERNS; ++q)
         for (unsigned i = 0; i < VS_LOCKS; ++i) st.lock[q][i].step = 0xff;
+    /* a starter song, off until switched on: EBM drive, blowout, half-time, drive */
+    static const uint8_t demo_song[4][2] = { { 0, 4 }, { 1, 4 }, { 2, 2 }, { 0, 4 } };
+    for (unsigned i = 0; i < 4; ++i) { st.song[i].pattern = demo_song[i][0]; st.song[i].bars = demo_song[i][1]; }
+    st.song_len = 4; st.song_on = 0; st.song_stop = 0;
     load_demo();
 }
 
@@ -665,6 +677,12 @@ void vs_note_name(unsigned t, unsigned note, char out[5])
 }
 void vs_trigger_midi(unsigned t, unsigned v) { if (t < VS_TRACKS) ring_push(&ring_midi, t, v ? v : 1); }
 void vs_transport(int run) { run_request = run ? 1 : 0; }
+void vs_song_from(unsigned e) { song_from = (uint8_t)(e < VS_SONG_LEN ? e : 0); }
+void vs_song_status(unsigned *e, unsigned *b)
+{
+    int on = running && st.song_on && st.song_len;
+    *e = on ? song_pos : 0xffu; *b = on ? song_bar : 0u;
+}
 int vs_running(void) { return running; }
 void vs_perf(unsigned mask) { perf_mask = mask; }
 void vs_pattern_select(unsigned i)
@@ -744,6 +762,17 @@ VS_SHARED void voice_trigger(unsigned t, unsigned vel, int accent_step, unsigned
 VS_INLINE void step_tick(void)
 {
     struct vs_pattern *p;
+    if (st.song_on && st.song_len && tick && (tick & 15u) == 0) {   /* song: a bar has ended */
+        if (song_pos >= st.song_len) song_pos = 0;
+        if (++song_bar >= st.song[song_pos].bars) {
+            song_bar = 0;
+            if (++song_pos >= st.song_len) {
+                song_pos = 0;
+                if (st.song_stop) { running = 0; stop_fading = 1; return; }   /* the end */
+            }
+            pattern_pending = st.song[song_pos].pattern;
+        }
+    }
     if (pattern_pending != 0xff && (tick & 15u) == 0) {
         st.current = pattern_pending; pattern_pending = 0xff;
     }
@@ -856,7 +885,13 @@ VS_AUDIO_CODE void vs_render(int32_t *out, unsigned frames)
     int rq = run_request;
     if (rq >= 0) {
         run_request = -1;
-        if (rq && !running) { running = 1; tick = 0; countdown = 0; }
+        if (rq && !running) {
+            running = 1; tick = 0; countdown = 0;
+            if (st.song_on && st.song_len) {                /* song: from its start point */
+                song_pos = song_from < st.song_len ? song_from : 0; song_bar = 0;
+                st.current = (uint8_t)(st.song[song_pos].pattern % VS_PATTERNS); pattern_pending = 0xff;
+            }
+        }
         else if (!rq && running) { running = 0; stop_fading = 1; }
         else if (!rq) silence_all();   /* STOP while stopped: panic */
     }
@@ -1246,6 +1281,9 @@ int vs_state_valid(const struct vs_state *s)
     if (s->current >= VS_PATTERNS) return 0;
     if (s->slot >= VS_SLOTS && s->slot != 0xff) return 0;
     for (unsigned t = 0; t < VS_TRACKS; ++t) if (s->bass[t] > 127) return 0;
+    if (s->song_len > VS_SONG_LEN || s->song_on > 1 || s->song_stop > 1) return 0;
+    for (unsigned i = 0; i < s->song_len; ++i)
+        if (s->song[i].pattern >= VS_PATTERNS || !s->song[i].bars || s->song[i].bars > 64) return 0;
     for (unsigned q = 0; q < VS_PATTERNS; ++q)
         for (unsigned i = 0; i < VS_LOCKS; ++i) {
             const struct vs_lock *l = &s->lock[q][i];

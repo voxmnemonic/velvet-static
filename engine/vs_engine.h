@@ -65,6 +65,10 @@ enum vs_noise { VS_N_WHITE, VS_N_METAL, VS_N_RING, VS_NNOISE };
 #define VS_LOCKS 16
 struct vs_lock { uint8_t step, track, param, value; };
 
+/* Song: a list of patterns, each played for a number of 16-step bars. */
+#define VS_SONG_LEN 64
+struct vs_song_step { uint8_t pattern, bars; };   /* pattern 0..15, bars 1..64 */
+
 struct vs_pattern {
     uint8_t steps[VS_TRACKS][VS_MAX_STEPS];
     uint8_t length[VS_TRACKS];     /* 1..64 */
@@ -81,10 +85,13 @@ struct vs_state {
     uint8_t slot;                  /* project slot it was last saved to/loaded from, 0xff none */
     uint8_t bass[VS_TRACKS];       /* low-end boost per track, 0..127 (added in v5) */
     uint8_t fx_on;                 /* bit per track: its sends reach the FX (added in v6) */
-    struct vs_lock lock[VS_PATTERNS][VS_LOCKS];   /* parameter locks (added in v7: keep last) */
+    struct vs_lock lock[VS_PATTERNS][VS_LOCKS];   /* parameter locks (added in v7) */
+    struct vs_song_step song[VS_SONG_LEN];        /* song (added in v8: keep last) */
+    uint8_t song_len, song_on, song_stop;          /* entries; song mode; stop at the end (else loop) */
 };
-/* Older saves are this struct cut short: v6 has no locks, v5 no fx_on, v4 no bass[]. */
-#define VS_STATE_V6_BYTES (sizeof(struct vs_state) - sizeof(struct vs_lock) * VS_PATTERNS * VS_LOCKS)
+/* Older saves are this struct cut short: v7 has no song, v6 no locks, v5 no fx_on, v4 no bass[]. */
+#define VS_STATE_V7_BYTES (sizeof(struct vs_state) - sizeof(struct vs_song_step) * VS_SONG_LEN - 3)
+#define VS_STATE_V6_BYTES (VS_STATE_V7_BYTES - sizeof(struct vs_lock) * VS_PATTERNS * VS_LOCKS)
 #define VS_STATE_V5_BYTES (VS_STATE_V6_BYTES - 1)
 #define VS_STATE_V4_BYTES (VS_STATE_V5_BYTES - VS_TRACKS)
 #define VS_SLOTS 16
@@ -111,6 +118,10 @@ unsigned vs_lock_clear(unsigned pattern, unsigned step, unsigned track);
 unsigned vs_lock_count(unsigned pattern);
 /* Call often from the control loop: readies the sound for the next locked steps. */
 void vs_locks_prepare(void);
+/* Song mode: PLAY starts at entry `from`; status gives the entry and bar playing
+ * (entry 0xff when the song is not running). */
+void vs_song_from(unsigned entry);
+void vs_song_status(unsigned *entry, unsigned *bar);
 void vs_value_format(unsigned track, unsigned p, int value, char out[8]);   /* 0..127: 0 = flat, 127 = about +12 dB below 120 Hz */
 void vs_mparam_set(unsigned p, int value);
 void vs_trigger(unsigned track, unsigned velocity);   /* panel task, queued, 1..127 */

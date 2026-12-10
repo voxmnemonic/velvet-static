@@ -143,6 +143,19 @@ int main(void)
         CHECK(project_load(8) == 0 && vs_lock_get(2, 5, 0, VS_DRIVE) == 120 && vs_lock_get(2, 5, 0, VS_DTYPE) == 40, "locks round-trip");
         for (int i = 0; i < VS_LOCKS - 2; ++i) vs_lock_set(2, (unsigned)(10 + i), 3, VS_DRIVE, i);
         CHECK(vs_lock_set(2, 60, 3, VS_DRIVE, 1) == -1, "pool full reported");
+        /* a v7 project (locks, no song) loads with an empty song; v8 keeps the song */
+        struct vs_header h7 = { VS_PMAGIC, 7u, 0, (uint32_t)VS_STATE_V7_BYTES, 0 };
+        struct vs_state o7 = *st; o7.slot = 9;
+        h7.crc = vs_crc32(&o7, VS_STATE_V7_BYTES);
+        at = VS_PROJ_BASE + 9u * VS_SLOT_BYTES;
+        memset(part + at, 0xff, VS_SLOT_BYTES);
+        memcpy(part + at, &h7, sizeof h7); memcpy(part + at + sizeof h7, &o7, VS_STATE_V7_BYTES);
+        CHECK(project_load(9) == 0 && st->song_len == 0 && !st->song_on && vs_lock_get(2, 5, 0, VS_DRIVE) == 120, "v7 slot loads, no song");
+        st->song[0].pattern = 4; st->song[0].bars = 3; st->song[1].pattern = 1; st->song[1].bars = 1;
+        st->song_len = 2; st->song_on = 1; st->song_stop = 1;
+        CHECK(project_save(10) == 0, "save with a song");
+        st->song_len = 0; st->song_on = 0;
+        CHECK(project_load(10) == 0 && st->song_len == 2 && st->song_on && st->song_stop && st->song[0].bars == 3, "song round-trips");
     }
     /* MIDI routing */
     vs_device_midi((const uint8_t[]){0xfa}, 1);

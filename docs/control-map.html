@@ -156,14 +156,29 @@ td b{color:var(--ink)}
 
 <section class="band"><div class="wrap grid2">
   <div class="box">
+    <h2>Building a song</h2>
+    <dl class="recipe">
+      <dt>Open SONG</dt><dd>Press GLO, then GLO again.</dd>
+      <dt>Add entries</dt><dd>White key 1 adds a copy of the selected entry after it (on an empty song, the current pattern). Key 2 deletes.</dd>
+      <dt>Shape them</dt><dd>K1 picks an entry, K2 sets its pattern, K3 how many 16-step bars it plays (1–64).</dd>
+      <dt>Play it</dt><dd>Key 3 switches song mode on, then PLAY. Patterns change on the bar line; the grid shows SONG entry.bar.</dd>
+      <dt>Start mid-song</dt><dd>Select an entry, key 4. Its number turns red and PLAY starts there.</dd>
+      <dt>The end</dt><dd>K4: the song loops, or stops after the last entry.</dd>
+      <dt>Size</dt><dd>Up to 64 entries, saved with the project. The page shows total bars and running time.</dd>
+    </dl>
+  </div>
+  <div class="box">
     <h2>Saving projects</h2>
     <dl class="recipe">
-      <dt>Open FILES</dt><dd>Press SAVE. 16 project slots, each holding the whole kit, all 16 patterns, locks and mixer.</dd>
+      <dt>Open FILES</dt><dd>Press SAVE. 16 project slots, each holding the whole kit, all 16 patterns, locks, mixer and song.</dd>
       <dt>Pick a slot</dt><dd>SELECT or K1.</dd>
       <dt>Name it</dt><dd>K3 moves the cursor, K4 changes the letter.</dd>
       <dt>White keys 1–4</dt><dd>LOAD · SAVE · CLEAR · NEW. Anything that would overwrite asks for a second press. SAVE again also saves.</dd>
     </dl>
   </div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
   <div class="box">
     <h2>In the emulator</h2>
     <dl class="recipe">
@@ -178,7 +193,7 @@ td b{color:var(--ink)}
 {
 const C = {
   screen:{n:"Screen",w:"Shows the page you're on",d:[["SEQ","The grid: 8 tracks, 16 steps a page, the Magic Maker below"],["HOME","The room, full screen"],["Bottom line","Messages: notes, locks, saves"]]},
-  K1:{n:"K1",w:"First value knob",d:[["Grid","Drive of the selected track"],["Grid, step held","Lock drive for that step"],["Sound page","First value on the page"],["Sound page, step held","Lock it for that step"],["BASS / MIXER","Track 1 or 5 of the bank"],["SENDS","Chorus send"],["FILES","Pick a slot"],["GLO","Tempo"]]},
+  K1:{n:"K1",w:"First value knob",d:[["Grid","Drive of the selected track"],["Grid, step held","Lock drive for that step"],["Sound page","First value on the page"],["Sound page, step held","Lock it for that step"],["BASS / MIXER","Track 1 or 5 of the bank"],["SENDS","Chorus send"],["SONG","Pick the entry"],["FILES","Pick a slot"],["GLO","Tempo"]]},
   K2:{n:"K2",w:"Second value knob",d:[["Grid","Distortion type of the selected track"],["Grid, step held","Lock distortion type for that step"],["Sound page","Second value"],["SENDS","Delay send"],["GLO","Swing"]]},
   K3:{n:"K3",w:"Third value knob",d:[["Grid","Decay of the selected track"],["Grid, step held","Lock decay for that step"],["Sound page","Third value"],["SENDS","Reverb send"],["FILES","Move the name cursor"],["GLO","Track length"]]},
   K4:{n:"K4",w:"Fourth value knob",d:[["Grid","Tune of the selected track"],["Grid, step held","Set that step's note"],["Sound page","Fourth value"],["SENDS","Pick the track"],["FILES","Change the letter"],["GLO","Pattern"]]},
@@ -191,7 +206,7 @@ const C = {
   SEQ:{n:"SEQ",w:"The grid",d:[["Tap","Back to the step grid from anywhere"]]},
   ENV:{n:"ENV",w:"Sound pages",d:[["Tap","Open the selected track's sound pages; tap again for the next of nine"]]},
   FX:{n:"FX",w:"Effect pages",d:[["Tap","Chorus, delay, reverb, master dirt, output; tap again for the next"]]},
-  GLO:{n:"GLO",w:"Global",d:[["Tap","Tempo, swing, track length, pattern on K1–K4"]]},
+  GLO:{n:"GLO",w:"Global and song",d:[["Tap","Tempo, swing, track length, pattern on K1–K4"],["Tap again","SONG: chain patterns into a song"]]},
   SAVE:{n:"SAVE",w:"Projects",d:[["Tap","Open FILES"],["In FILES","Save to the selected slot"]]},
   HOME:{n:"HOME",w:"The room",d:[["Tap","The Magic Maker's room, full screen. Tap again for the grid"],["Hold + step","Pick pattern 1–16"]]},
   SCL:{n:"SCL",w:"Length and bass",d:[["Tap","BASS page: low-end boost per track"],["Hold + step","Track length ends on that step"]]},
@@ -200,7 +215,7 @@ const C = {
   EDIT:{n:"EDIT",w:"Edit modifier",d:[["Hold + black key","Mute or unmute the track"],["Hold + step","Clear that step's locks"],["Hold + OCT−","Clear the track"],["Hold + OCT+","Copy the pattern to the next one"]]},
   "OCT-":{n:"OCT−",w:"Step page down",d:[["Tap","Previous 16 steps"],["EDIT +","Clear the track"]]},
   "OCT+":{n:"OCT+",w:"Step page up",d:[["Tap","Next 16 steps (up to 64)"],["EDIT +","Copy the pattern"]]},
-  step:{n:"Steps 1–16",w:"White keys",d:[["Tap","Step on or off"],["Hold + K4 (grid)","Set its note"],["Hold + K1–K3 (grid)","Lock drive, type, decay"],["Hold + knob (sound page)","Lock that value"],["SENDS","Keys 1–8 switch a track's FX on or off"],["FILES","Keys 1–4: load, save, clear, new"]]},
+  step:{n:"Steps 1–16",w:"White keys",d:[["Tap","Step on or off"],["Hold + K4 (grid)","Set its note"],["Hold + K1–K3 (grid)","Lock drive, type, decay"],["Hold + knob (sound page)","Lock that value"],["SENDS","Keys 1–8 switch a track's FX on or off"],["SONG","Keys 1–4: add, delete, song mode, start here"],["FILES","Keys 1–4: load, save, clear, new"]]},
   track:{n:"Tracks 1–8",w:"Black keys",d:[["Tap","Select the track"],["LIVE","Play and record it"],["EDIT +","Mute it"]]},
   FILL:{n:"FILL",w:"Black key 9",d:[["Hold","Every hit rolls: ratchets doubled"]]},
   STUT:{n:"STUTTER",w:"Black key 10",d:[["Hold","Loops the current step"]]},
@@ -224,7 +239,7 @@ $("panel").addEventListener("click",e=>{const el=e.target.closest("[data-id]");i
 $("panel").addEventListener("keydown",e=>{const el=e.target.closest("[data-id]");if(el&&(e.key=="Enter"||e.key==" ")){e.preventDefault();show(el.dataset.id,el);}});
 show("LFO",document.querySelector('[data-id="LFO"]'));
 
-const P=[["Grid (SEQ)","SEQ","Drive","Dist. type","Decay","Tune"],["Sound pages","ENV","—","—","—","—  (the page's four values)"],["Effects","FX","—","—","—","—  (the page's four values)"],["Global","GLO","Tempo","Swing","Track length","Pattern"],["BASS","Tap SCL","Bank track 1","Bank track 2","Bank track 3","Bank track 4"],["MIXER","Tap ARP","Bank level 1","Bank level 2","Bank level 3","Bank level 4"],["SENDS","Tap LFO","Chorus send","Delay send","Reverb send","Track"],["FILES","SAVE","Slot","—","Name cursor","Letter"],["The room","HOME","—","—","—","—"]];
+const P=[["Grid (SEQ)","SEQ","Drive","Dist. type","Decay","Tune"],["Sound pages","ENV","—","—","—","—  (the page's four values)"],["Effects","FX","—","—","—","—  (the page's four values)"],["Global","GLO","Tempo","Swing","Track length","Pattern"],["BASS","Tap SCL","Bank track 1","Bank track 2","Bank track 3","Bank track 4"],["MIXER","Tap ARP","Bank level 1","Bank level 2","Bank level 3","Bank level 4"],["SENDS","Tap LFO","Chorus send","Delay send","Reverb send","Track"],["SONG","GLO twice","Entry","Pattern","Bars","Loop or stop"],["FILES","SAVE","Slot","—","Name cursor","Letter"],["The room","HOME","—","—","—","—"]];
 const H=["Page","Open with","K1","K2","K3","K4"];
 $("pages").innerHTML=P.map(r=>`<tr>${r.map((v,i)=>`<td data-l="${H[i]}">${i==0?`<b>${v}</b>`:v}</td>`).join("")}</tr>`).join("");
 const S=[["BODY","Tune","Decay","Pitch amount","Pitch decay"],["SHAPE","Hold","Sub","Snap","Resonance"],["FM","Ratio","Index","FM decay","Feedback"],["NOISE","Noise","Noise type","Noise decay","Noise tone"],["HIT","Click","Punch","Accent","Vary"],["DIRT","Drive","Type","Shape","Bias"],["GRIT","Bits","Rate","Tone","Mix"],["SEND","Chorus","Delay","Reverb","Duck"],["OUT","Level","Pan","Choke","Gate"]];
