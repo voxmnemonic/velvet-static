@@ -16,7 +16,11 @@
 #define VS_INLINE static inline __attribute__((always_inline))
 /* One shared copy in RAM instead of an inlined copy at every call site:
  * keeps the image inside the FM-1's flash layout. */
+#if defined(VS_NO_AUDIO) && VS_NO_AUDIO
+#define VS_SHARED static __attribute__((noinline, unused))   /* diagnostic build: let the linker drop it */
+#else
 #define VS_SHARED static VS_AUDIO_CODE __attribute__((noinline))
+#endif
 /* Control-only code (never runs in the audio interrupt): built for size.
  * clang's minsize is -Oz for one function; the audio path stays at -O2. */
 #if defined(__clang__)
@@ -61,25 +65,26 @@ VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 }
 VS_INLINE int32_t iabs(int32_t x) { return x < 0 ? -x : x; }
 VS_INLINE int32_t clampi32(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : (x > hi ? hi : x); }
-VS_SHARED int32_t soft(int32_t x)                     /* tanh-like, Q24 in/out */
+VS_INLINE int32_t soft_i(int32_t x)                   /* tanh-like, Q24 in/out */
 {
     int32_t a = iabs(x);
     int32_t y;
     if (a >= (4 << 24)) y = tab_soft_q24[256];
     else {
-        uint32_t i = (uint32_t)a >> 18, f = (uint32_t)a & 0x3ffffu;
+        uint32_t i = (uint32_t)a >> 18; int32_t f = (int32_t)((uint32_t)a & 0x3ffffu);
         int32_t p = tab_soft_q24[i], q = tab_soft_q24[i + 1];
-        y = p + (int32_t)(((int64_t)(q - p) * f) >> 18);
+        y = p + MULQ(q - p, f, 18);
     }
     return x < 0 ? -y : y;
 }
+VS_SHARED int32_t soft(int32_t x) { return soft_i(x); }
 VS_INLINE int32_t root(int32_t a)                     /* sqrt on 0..1, Q24 */
 {
     if (a <= 0) return 0;
     if (a >= Q24) return Q24;
-    uint32_t i = (uint32_t)a >> 16, f = (uint32_t)a & 0xffffu;
+    uint32_t i = (uint32_t)a >> 16; int32_t f = (int32_t)((uint32_t)a & 0xffffu);
     int32_t p = tab_sqrt_q24[i], q = tab_sqrt_q24[i + 1];
-    return p + (int32_t)(((int64_t)(q - p) * f) >> 16);
+    return p + MULQ(q - p, f, 16);
 }
 
 /* ------------------------------------------------------------------ */
@@ -251,7 +256,7 @@ VS_INLINE int32_t deadzone(int32_t x, int32_t t, int32_t inv)
  *   FOLD number of folds         RECT half-wave -> full-wave
  *   FUZZ sputter gate            RASP square root -> fourth root
  * if-chain rather than switch: no jump table in Flash-resident rodata. */
-VS_SHARED int32_t shaper(int32_t x, const struct vs_dirt *d)
+VS_CTRL static __attribute__((noinline)) int32_t shaper(int32_t x, const struct vs_dirt *d)   /* control side: curves, bias offset */
 {
     int type = d->type; int32_t s = d->shape;
     if (type == VS_D_SOFT) {
@@ -287,6 +292,54 @@ VS_INLINE int32_t dirt_static(const struct vs_dirt *d, int32_t x, uint32_t boost
     int32_t wet = shaper((int32_t)driven + d->bias, d) - d->bias_off;
     return x + MULQ(wet - x, d->mix, 24);
 }
+/* A dirt stage over a run of samples, in place: the same math as dirt_static
+ * per sample, with the TYPE chosen once for the run instead of per sample,
+ * and no function call per sample. */
+#define DIRT_LOOP(SHAPE) \
+    for (unsigned k = 0; k < n; ++k) { \
+        int32_t x = buf[k]; \
+        int64_t driven = ((int64_t)x * dgain) >> 16; \
+        if (driven > (30 << 24)) driven = 30 << 24; \
+        if (driven < -(30 << 24)) driven = -(30 << 24); \
+        int32_t u = (int32_t)driven + bias, wet; \
+        SHAPE; \
+        wet -= bias_off; \
+        buf[k] = mix == Q24 ? wet : x + MULQ(wet - x, mix, 24); \
+    }
+VS_SHARED void dirt_run(const struct vs_dirt *d, int32_t *buf, unsigned n, int32_t dgain)
+{
+    const int32_t bias = d->bias, bias_off = d->bias_off, mix = d->mix, s = d->shape;
+    const int32_t dz_t = d->dz_t, dz_inv = d->dz_inv, fold_mul = d->fold_mul;
+    switch (d->type) {
+    case VS_D_SOFT:
+        if (!s) { DIRT_LOOP(wet = soft_i(u)) }
+        else { DIRT_LOOP(wet = soft_i(u); wet += MULQ(clampi32(u, -Q24, Q24) - wet, s, 24)) }
+        break;
+    case VS_D_HARD:
+        DIRT_LOOP(wet = clampi32(deadzone(u, dz_t, dz_inv), -Q24, Q24))
+        break;
+    case VS_D_FOLD:
+        DIRT_LOOP(int32_t f = ((MULQ(u, fold_mul, 24) + Q24) >> 2) & (Q24 - 1);
+                  wet = f < (Q24 >> 1) ? 4 * f - Q24 : 3 * Q24 - 4 * f)
+        break;
+    case VS_D_RECT:
+        DIRT_LOOP(int32_t h = u > 0 ? u : 0;
+                  wet = soft_i(2 * (s ? h + MULQ(iabs(u) - h, s, 24) : h)))
+        break;
+    case VS_D_FUZZ:
+        DIRT_LOOP(int32_t y = deadzone(u, dz_t, dz_inv);
+                  y = y > 0 ? MULQ(y, K_Q24(2.5), 24) : MULQ(y, K_Q24(0.6), 24);
+                  wet = clampi32(MULQ(soft_i(y), K_Q24(1.3), 24), -K_Q24(0.7), Q24))
+        break;
+    default:   /* RASP */
+        DIRT_LOOP(int32_t a = iabs(u); if (a > Q24) a = Q24;
+                  int32_t r = root(a);
+                  if (s) r = r + MULQ(root(r) - r, s, 24);
+                  wet = u < 0 ? -r : r)
+        break;
+    }
+}
+#undef DIRT_LOOP
 VS_INLINE int32_t quantize(int32_t x, int shift)
 {
     if (!shift) return x;
@@ -884,6 +937,14 @@ VS_RARE void drain_ring(struct vs_ring *r)
     }
 }
 
+/* square-law 8-bit -> Q24: round((q / 127)^2 * Q24), signed. Exact for every
+ * code dly_enc writes (tools/gen_tables.py checks it); a table cost 1 KB of RAM. */
+VS_INLINE int32_t dly_dec(int8_t q)
+{
+    uint32_t a = (uint32_t)(q < 0 ? -q : q), n = a * a;
+    int32_t v = (int32_t)(n * 1040u + ((n * 49669u + 131072u) >> 18));
+    return q < 0 ? -v : v;
+}
 VS_INLINE int8_t dly_enc(int32_t x)                 /* Q24 -> square-law 8-bit */
 {
     int32_t a = iabs(x); if (a > Q24) a = Q24;
@@ -912,9 +973,11 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
 {
     /* Scratch for one voice's run. Each pass below keeps only its own few
      * variables live, so they stay in registers instead of the stack. */
-    static int32_t b_amp[SEG], b_nz[SEG], b_clk[SEG], b_mod[SEG], xb[SEG], gb[SEG];
+    static int32_t b_amp[SEG], b_nz[SEG], b_clk[SEG], b_mod[SEG], gb[SEG];
     static uint32_t b_inc[SEG];
-    int32_t *const b_ring = b_mod;                  /* the carrier, for RING noise (pass 1b reads b_mod first) */
+    /* 1b reads each sample's b_amp and b_mod before it writes these */
+    int32_t *const b_ring = b_mod;                  /* the carrier, for RING noise */
+    int32_t *const xb = b_amp;                      /* the voice so far */
     struct vs_voice *v = &voice[t];
     const struct vs_coef *c = v->vc ? v->vc : &coef[t];
     int32_t amp = v->amp, nz_env = v->nz_env, click = v->click;
@@ -1043,19 +1106,8 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
         }
         v->rng = rng; v->nz_lp = nz_lp;
     }
-    if (c->d.mix) {   /* 2: dirt (DRIVE, TYPE, SHAPE, BIAS, MIX) */
-        const struct vs_dirt *d = &c->d;
-        const int32_t dgain = (int32_t)(((int64_t)d->drive_q16 * (blast ? v->drive_boost * 3u : v->drive_boost)) >> 16);
-        const int32_t bias = d->bias, bias_off = d->bias_off, mix = d->mix;
-        for (unsigned k = 0; k < n; ++k) {
-            int32_t x = xb[k];
-            int64_t driven = ((int64_t)x * dgain) >> 16;
-            if (driven > (30 << 24)) driven = 30 << 24;
-            if (driven < -(30 << 24)) driven = -(30 << 24);
-            int32_t wet = shaper((int32_t)driven + bias, d) - bias_off;
-            xb[k] = mix == Q24 ? wet : x + MULQ(wet - x, mix, 24);
-        }
-    }
+    if (c->d.mix)   /* 2: dirt (DRIVE, TYPE, SHAPE, BIAS, MIX) */
+        dirt_run(&c->d, xb, n, (int32_t)(((int64_t)c->d.drive_q16 * (blast ? v->drive_boost * 3u : v->drive_boost)) >> 16));
     if (c->d.hold > 1 || c->d.shift) {   /* GRIT: BITS and RATE */
         int crush_n = v->crush_n; int32_t crush_v = v->crush_v;
         const int hold = c->d.hold, shift = c->d.shift;
@@ -1125,7 +1177,8 @@ VS_INLINE unsigned run_length(unsigned max)
 /* The effects and the master bus over one run of the buses: each effect goes
  * through the whole run before the next (its state stays in registers), in
  * the same order of operations per sample as before. */
-static int32_t fx_l[SEG], fx_r[SEG];             /* reverb, before its gate */
+#define fx_l bus_cho                              /* reverb, before its gate: the chorus and */
+#define fx_r bus_dly                              /* delay are done with their buses by then */
 static uint8_t live[SEG];                         /* the sample has signal: keeps the master bus awake */
 VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
 {
@@ -1166,10 +1219,10 @@ VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
         uint32_t rp = (wpos - dly_cur) & ((DLY_SPAN << 16) - 1u);
         uint32_t pd = rp / DLY_DECIM;
         uint32_t k = pd >> 16; int32_t f = (int32_t)(pd & 0xffffu);
-        int32_t l0 = tab_dly_dec_q24[(uint8_t)dly_l[k & (DLY_SIZE - 1)]];
-        int32_t l1 = tab_dly_dec_q24[(uint8_t)dly_l[(k + 1) & (DLY_SIZE - 1)]];
-        int32_t r0 = tab_dly_dec_q24[(uint8_t)dly_r[k & (DLY_SIZE - 1)]];
-        int32_t r1 = tab_dly_dec_q24[(uint8_t)dly_r[(k + 1) & (DLY_SIZE - 1)]];
+        int32_t l0 = dly_dec(dly_l[k & (DLY_SIZE - 1)]);
+        int32_t l1 = dly_dec(dly_l[(k + 1) & (DLY_SIZE - 1)]);
+        int32_t r0 = dly_dec(dly_r[k & (DLY_SIZE - 1)]);
+        int32_t r1 = dly_dec(dly_r[(k + 1) & (DLY_SIZE - 1)]);
         int32_t dl = l0 + MULQ(l1 - l0, f, 16);
         int32_t dr = r0 + MULQ(r1 - r0, f, 16);
         dly_lp_l += MULQ(dr - dly_lp_l, m.dl_tone, 30);
@@ -1253,8 +1306,18 @@ VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
         i = e;
     }
 
-    /* master bus */
-    const uint32_t boost = blast ? 4u * 65536u : 65536u;
+    /* master bus. Its dirt keeps no state, so it can go over the whole run
+     * first (a sample the bus then skips costs only time, and only if the
+     * run has some signal). */
+    if (m.d.mix) {
+        unsigned any = 0;
+        for (unsigned i = 0; i < len; ++i) any |= live[i];
+        if (any || master_left > 0 || stop_fading) {
+            int32_t g = (int32_t)(((int64_t)m.d.drive_q16 * (blast ? 4u * 65536u : 65536u)) >> 16);
+            dirt_run(&m.d, bus_l, len, g);
+            dirt_run(&m.d, bus_r, len, g);
+        }
+    }
     for (unsigned i = 0; i < len; ++i) {
         if (live[i]) master_left = 8192;
         if (master_left <= 0 && !stop_fading) {          /* silent machine: skip the master bus */
@@ -1262,11 +1325,7 @@ VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
             continue;
         }
         --master_left;
-        int32_t L = bus_l[i], R = bus_r[i];
-        if (m.d.mix) {
-            L = dirt_static(&m.d, L, boost); R = dirt_static(&m.d, R, boost);
-        }
-        L = quantize(L, m.d.shift); R = quantize(R, m.d.shift);
+        int32_t L = quantize(bus_l[i], m.d.shift), R = quantize(bus_r[i], m.d.shift);
         master_lp_l += MULQ(L - master_lp_l, m.tone, 30);
         master_lp_r += MULQ(R - master_lp_r, m.tone, 30);
         L = master_lp_l; R = master_lp_r;

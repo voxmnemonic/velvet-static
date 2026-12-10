@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = ["demo", "dense", "idle", "sweep"]
 # Functions that run in the audio interrupt. Anything else is control code.
 AUDIO = {"vs_render", "soft", "shaper", "voice_trigger", "step_tick", "silence_all",
-         "drain_ring", "voice_run", "run_length", "fx_run"}
+         "drain_ring", "voice_run", "run_length", "fx_run", "dirt_run"}
 
 
 def build(out, arch, engine="engine/vs_engine.c"):
