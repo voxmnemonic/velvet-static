@@ -17,6 +17,13 @@
 /* One shared copy in RAM instead of an inlined copy at every call site:
  * keeps the image inside the FM-1's flash layout. */
 #define VS_SHARED static VS_AUDIO_CODE __attribute__((noinline))
+/* Control-only code (never runs in the audio interrupt): built for size.
+ * clang's minsize is -Oz for one function; the audio path stays at -O2. */
+#if defined(__clang__)
+#define VS_CTRL __attribute__((minsize))
+#else
+#define VS_CTRL
+#endif
 
 #define Q24 (1 << 24)
 #define Q30 (1 << 30)
@@ -267,7 +274,7 @@ VS_INLINE int32_t quantize(int32_t x, int shift)
     return (x + (step >> 1)) & ~(step - 1);
 }
 
-static void dirt_setup(struct vs_dirt *d, int drive, int type, int shape, int bias, int mix,
+VS_CTRL static __attribute__((noinline)) void dirt_setup(struct vs_dirt *d, int drive, int type, int shape, int bias, int mix,
                        int bits, int rate, int max_gain)
 {
     d->drive_q16 = 65536 + (int32_t)((int64_t)drive * drive * max_gain * 65536 / 16129);
@@ -297,7 +304,7 @@ static const uint32_t note_q16[16] VS_AUDIO_DATA = {
     147123, 155872, 174960, 196386, 208064, 233544, 262144, 294247 };
 static int tune_semi(int v) { return (v * 84 + 63) / 127; }
 
-static void compute_coef(struct vs_coef *c, const uint8_t *p, unsigned t)
+VS_CTRL static __attribute__((noinline)) void compute_coef(struct vs_coef *c, const uint8_t *p, unsigned t)
 {
     {   int sm = tune_semi(p[VS_TUNE]);
         c->freq_inc = (uint32_t)(((uint64_t)(2006434u << (sm / 12)) * semi_q15[sm % 12]) >> 15);   }
@@ -352,10 +359,10 @@ static void compute_coef(struct vs_coef *c, const uint8_t *p, unsigned t)
     c->bass = st.bass[t] * st.bass[t] * 3120;             /* up to 3.0: about +12 dB */
 }
 
-static void recompute_track(unsigned t) { compute_coef(&coef[t], st.param[t], t); lock_buf[t] = -1; }
+static __attribute__((noinline)) void recompute_track(unsigned t) { compute_coef(&coef[t], st.param[t], t); lock_buf[t] = -1; }
 
 /* ---- parameter locks (control context) ---- */
-int vs_lock_get(unsigned pat, unsigned s, unsigned t, unsigned p)
+VS_CTRL int vs_lock_get(unsigned pat, unsigned s, unsigned t, unsigned p)
 {
     const struct vs_lock *l = st.lock[pat % VS_PATTERNS];
     for (unsigned i = 0; i < VS_LOCKS; ++i)
@@ -363,7 +370,7 @@ int vs_lock_get(unsigned pat, unsigned s, unsigned t, unsigned p)
     return -1;
 }
 
-int vs_lock_set(unsigned pat, unsigned s, unsigned t, unsigned p, int v)
+VS_CTRL int vs_lock_set(unsigned pat, unsigned s, unsigned t, unsigned p, int v)
 {
     struct vs_lock *l = st.lock[pat % VS_PATTERNS], *free_slot = 0;
     v = v < 0 ? 0 : (v > 127 ? 127 : v);
@@ -378,7 +385,7 @@ int vs_lock_set(unsigned pat, unsigned s, unsigned t, unsigned p, int v)
     return 0;
 }
 
-unsigned vs_lock_clear(unsigned pat, unsigned s, unsigned t)
+VS_CTRL unsigned vs_lock_clear(unsigned pat, unsigned s, unsigned t)
 {
     struct vs_lock *l = st.lock[pat % VS_PATTERNS];
     unsigned n = 0;
@@ -388,14 +395,14 @@ unsigned vs_lock_clear(unsigned pat, unsigned s, unsigned t)
     return n;
 }
 
-unsigned vs_lock_count(unsigned pat)
+VS_CTRL unsigned vs_lock_count(unsigned pat)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < VS_LOCKS; ++i) n += st.lock[pat % VS_PATTERNS][i].step != 0xff;
     return n;
 }
 
-void vs_locks_prepare(void)
+VS_CTRL void vs_locks_prepare(void)
 {
     static unsigned rr;
     uint32_t T = running ? tick : 0;                        /* the next step to play */
@@ -432,7 +439,7 @@ void vs_locks_prepare(void)
     }
 }
 
-static void recompute_master(void)
+VS_CTRL static void recompute_master(void)
 {
     const uint8_t *p = st.mparam;
     m.ch_rate = tab_chorus_inc[p[VS_M_CHRATE]];
@@ -493,13 +500,13 @@ static const uint8_t default_master[VS_NMPARAM] = {
 #define N(d)  (VS_STEP_ON | (d) << 4)                    /* note: minor-scale degree */
 #define NA(d) (VS_STEP_ON | VS_STEP_ACCENT | (d) << 4)
 
-static void set_steps(struct vs_pattern *p, unsigned t, unsigned len, const uint8_t *s, unsigned n)
+VS_CTRL static void set_steps(struct vs_pattern *p, unsigned t, unsigned len, const uint8_t *s, unsigned n)
 {
     p->length[t] = (uint8_t)len;
     for (unsigned i = 0; i < n && i < VS_MAX_STEPS; ++i) p->steps[t][i] = s[i];
 }
 
-static void load_demo(void)
+VS_CTRL static void load_demo(void)
 {
     for (unsigned i = 0; i < VS_PATTERNS; ++i) {
         for (unsigned t = 0; t < VS_TRACKS; ++t) {
@@ -567,7 +574,7 @@ static void load_demo(void)
     set_steps(r, 7, 16, stmp3, 16);
 }
 
-void vs_engine_load_defaults(void)
+VS_CTRL void vs_engine_load_defaults(void)
 {
     for (unsigned t = 0; t < VS_TRACKS; ++t)
         for (unsigned p = 0; p < VS_NPARAM; ++p) st.param[t][p] = default_kit[t][p];
@@ -604,7 +611,7 @@ void vs_engine_init(void)
 
 void vs_flash_busy(int busy) { flash_busy = (uint8_t)(busy != 0); }
 void vs_curve_request(int target) { curve_target = (int8_t)(target < 0 ? -1 : (target < VS_TRACKS ? target : 0)); }
-unsigned vs_curve_read(int8_t out[64])
+VS_CTRL unsigned vs_curve_read(int8_t out[64])
 {
     int ct = curve_target;
     const struct vs_dirt *d = ct < 0 ? &m.d : &coef[ct].d;
@@ -666,7 +673,7 @@ static void ring_push(struct vs_ring *r, unsigned t, unsigned v)   /* t: track |
 
 void vs_trigger(unsigned t, unsigned v) { if (t < VS_TRACKS) ring_push(&ring_ui, t, v ? v : 1); }
 void vs_trigger_note(unsigned t, unsigned v, unsigned note) { if (t < VS_TRACKS) ring_push(&ring_ui, t | (note & 15u) << 3, v ? v : 1); }
-void vs_note_name(unsigned t, unsigned note, char out[5])
+VS_CTRL void vs_note_name(unsigned t, unsigned note, char out[5])
 {
     static const char nm[] = "C C#D D#E F F#G G#A A#B ";
     int c = tune_semi(t < VS_TRACKS ? st.param[t][VS_TUNE] : 0) + scale_semis[note & 15u] + 4;
@@ -696,13 +703,13 @@ unsigned vs_track_position(unsigned t) { return t < VS_TRACKS ? pos_view[t] : 0;
 unsigned vs_track_activity(unsigned t) { return t < VS_TRACKS ? activity[t] : 0; }
 unsigned vs_output_peak(void) { return peak_view; }
 
-void vs_scope_read(int8_t out[120])
+VS_CTRL void vs_scope_read(int8_t out[120])
 {
     uint8_t w = scope_w;
     for (unsigned i = 0; i < 120; ++i) out[i] = scope[(uint8_t)(w - 120 + i)];
 }
 
-void vs_record_hit(unsigned t, unsigned accent)
+VS_CTRL void vs_record_hit(unsigned t, unsigned accent)
 {
     if (t >= VS_TRACKS || !running) return;
     struct vs_pattern *p = &st.pattern[st.current];
@@ -1178,7 +1185,7 @@ static const uint16_t disp_chrate_c[128] = {
     283, 293, 304, 315, 326, 338, 351, 364, 377, 391, 405, 420, 435, 451, 468, 485
 };
 
-static void put_int(char *o, int v)
+VS_CTRL static void put_int(char *o, int v)
 {
     char tmp[8]; int n = 0, neg = v < 0; unsigned u = (unsigned)(neg ? -v : v);
     do { tmp[n++] = (char)('0' + u % 10); u /= 10; } while (u && n < 6);
@@ -1187,13 +1194,13 @@ static void put_int(char *o, int v)
     o[k] = 0;
 }
 static void put_str(char *o, const char *s) { int i = 0; while (s[i] && i < 7) { o[i] = s[i]; ++i; } o[i] = 0; }
-static void put_suffix(char *o, int v, const char *suf)
+VS_CTRL static void put_suffix(char *o, int v, const char *suf)
 {
     put_int(o, v); int i = 0; while (o[i]) ++i;
     for (int k = 0; suf[k] && i < 7; ++k) o[i++] = suf[k];
     o[i] = 0;
 }
-static void put_ms(char *o, int ms)
+VS_CTRL static void put_ms(char *o, int ms)
 {
     if (ms < 1000) { put_suffix(o, ms, "MS"); return; }
     int ds = (ms + 50) / 100;
@@ -1209,7 +1216,7 @@ unsigned vs_dist_type(int t) { return t < 0 ? (unsigned)m.d.type : (unsigned)coe
 
 void vs_param_format(unsigned t, unsigned p, char out[8]) { vs_value_format(t, p, st.param[t][p], out); }
 
-void vs_value_format(unsigned t, unsigned p, int v, char out[8])
+VS_CTRL void vs_value_format(unsigned t, unsigned p, int v, char out[8])
 {
     if (v < 0) v = 0;
     if (v > 127) v = 127;
@@ -1238,7 +1245,7 @@ void vs_value_format(unsigned t, unsigned p, int v, char out[8])
     }
 }
 
-void vs_mparam_format(unsigned p, char out[8])
+VS_CTRL void vs_mparam_format(unsigned p, char out[8])
 {
     int v = st.mparam[p];
     switch (p) {
@@ -1260,7 +1267,7 @@ void vs_mparam_format(unsigned p, char out[8])
 /* ------------------------------------------------------------------ */
 /* Persistence helpers                                                 */
 /* ------------------------------------------------------------------ */
-uint32_t vs_crc32(const void *data, size_t bytes)
+VS_CTRL uint32_t vs_crc32(const void *data, size_t bytes)
 {
     const uint8_t *p = (const uint8_t *)data; uint32_t c = 0xffffffffu;
     while (bytes--) {
@@ -1270,7 +1277,7 @@ uint32_t vs_crc32(const void *data, size_t bytes)
     return ~c;
 }
 
-int vs_state_valid(const struct vs_state *s)
+VS_CTRL int vs_state_valid(const struct vs_state *s)
 {
     for (unsigned t = 0; t < VS_TRACKS; ++t)
         for (unsigned p = 0; p < VS_NPARAM; ++p) if (s->param[t][p] > 127) return 0;
