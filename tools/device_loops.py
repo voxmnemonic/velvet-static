@@ -13,7 +13,7 @@ skip some of it. It shows whether a change made the device's code tighter.
 """
 import re, sys
 
-FUNCS = ("vs_render", "voice_run", "fx_run", "shaper", "soft")
+FUNCS = ("vs_render", "voice_run", "fx_run", "dirt_run", "shaper", "soft")
 INSN = re.compile(r"^\s*(?:\d{4}-\d\d-\d\dT[\d:.]+Z\s+)?([0-9a-f]{6,8}):\s*(.*)$")
 HEAD = re.compile(r"^\s*(?:\d{4}-\d\d-\d\dT[\d:.]+Z\s+)?([A-Za-z_][\w.]*):\s*$")
 BACK = re.compile(r"goto -\d+ <[^:]+: ([0-9a-f]+) >")

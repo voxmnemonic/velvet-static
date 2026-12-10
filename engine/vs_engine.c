@@ -57,10 +57,17 @@ static inline __attribute__((always_inline)) int32_t mulq(int32_t a, int32_t b, 
 /* ------------------------------------------------------------------ */
 /* Integer waveshapes                                                  */
 /* ------------------------------------------------------------------ */
+/* sin, Q24, from a quarter-wave table (257 entries) mirrored into the other
+ * three quarters: the same values as a full 1025-entry table, in 1.5 KB less
+ * RAM. 1024 steps per turn, linear interpolation between them. */
 VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 {
     uint32_t i = phase >> 22, f = (phase >> 6) & 0xffffu;
-    int32_t a = tab_sin_q15[i], b = tab_sin_q15[i + 1];
+    uint32_t j = i & 255u;
+    int32_t a, b;
+    if (i & 256u) { a = tab_sin_q15[256u - j]; b = tab_sin_q15[255u - j]; }   /* falling quarter */
+    else          { a = tab_sin_q15[j];        b = tab_sin_q15[j + 1u]; }
+    if (i & 512u) { a = -a; b = -b; }                                        /* second half */
     return (a + (((b - a) * (int32_t)f) >> 16)) * 512;
 }
 VS_INLINE int32_t iabs(int32_t x) { return x < 0 ? -x : x; }
@@ -1120,6 +1127,7 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
     {   /* 3: TONE + RES, BASS, DC blocker, level and pan, into the buses */
         const int32_t a1 = c->svf_a1, a2 = c->svf_a2, a3 = c->svf_a3, bass = c->bass;
         const int32_t pan_l = c->pan_l, pan_r = c->pan_r, cho = c->cho, dly = c->dly, vrb = c->vrb;
+        const int centre = pan_l == pan_r;                  /* PAN in the middle: one multiply for both sides */
         int32_t ic1 = v->ic1, ic2 = v->ic2, bass_lp = v->bass_lp, dc_x = v->dc_x, dc_y = v->dc_y;
         for (unsigned k = 0; k < n; ++k) {
             int32_t x = xb[k];
@@ -1136,7 +1144,8 @@ VS_SHARED void voice_run(unsigned t, unsigned len, int blast)
             int32_t y = x - dc_x + MULQ(dc_y, K_Q30(0.999), 30);   /* rectifiers and fuzz leave offset */
             dc_x = x; dc_y = y;
             x = MULQ(y, gb[k], 24);
-            bus_l[k] += MULQ(x, pan_l, 24); bus_r[k] += MULQ(x, pan_r, 24);
+            int32_t xl = MULQ(x, pan_l, 24);
+            bus_l[k] += xl; bus_r[k] += centre ? xl : MULQ(x, pan_r, 24);
             if (cho) bus_cho[k] += MULQ(x, cho, 24);
             if (dly) bus_dly[k] += MULQ(x, dly, 24);
             if (vrb) bus_vrb[k] += MULQ(x, vrb, 24);
@@ -1261,12 +1270,15 @@ VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
                 unsigned ci = comb_i[ch][k];
                 int32_t lp = comb_lp[ch][k];
                 const int32_t damp = m.rv_damp, fb = m.rv_fb;
-                for (unsigned j = i; j < e; ++j) {
-                    int32_t o = (int32_t)b[ci] * 2048;
-                    lp = o + MULQ(lp - o, damp, 24);
-                    b[ci] = (int16_t)clampi32((bus_duck[j] + MULQ(lp, fb, 24)) >> 11, -32767, 32767);
-                    ci = (ci + 1 >= clen) ? 0 : ci + 1;
-                    acc[j] += o;
+                for (unsigned j = i; j < e; ) {
+                    unsigned stop = j + (clen - ci) < e ? j + (clen - ci) : e;   /* up to the wrap */
+                    for (; j < stop; ++j, ++ci) {
+                        int32_t o = (int32_t)b[ci] * 2048;
+                        lp = o + MULQ(lp - o, damp, 24);
+                        b[ci] = (int16_t)clampi32((bus_duck[j] + MULQ(lp, fb, 24)) >> 11, -32767, 32767);
+                        acc[j] += o;
+                    }
+                    if (ci >= clen) ci = 0;
                 }
                 comb_i[ch][k] = ci; comb_lp[ch][k] = lp;
             }
@@ -1275,11 +1287,14 @@ VS_SHARED void fx_run(int32_t *out, unsigned len, int blast)
                 const unsigned alen = ap_len[k] + (ch ? SPREAD : 0);
                 int16_t *b = ap_buf[ch][k];
                 unsigned ai = ap_i[ch][k];
-                for (unsigned j = i; j < e; ++j) {
-                    int32_t o = (int32_t)b[ai] * 2048;
-                    b[ai] = (int16_t)clampi32((acc[j] + (o >> 1)) >> 11, -32767, 32767);
-                    acc[j] = o - acc[j];
-                    ai = (ai + 1 >= alen) ? 0 : ai + 1;
+                for (unsigned j = i; j < e; ) {
+                    unsigned stop = j + (alen - ai) < e ? j + (alen - ai) : e;   /* up to the wrap */
+                    for (; j < stop; ++j, ++ai) {
+                        int32_t o = (int32_t)b[ai] * 2048;
+                        b[ai] = (int16_t)clampi32((acc[j] + (o >> 1)) >> 11, -32767, 32767);
+                        acc[j] = o - acc[j];
+                    }
+                    if (ai >= alen) ai = 0;
                 }
                 ap_i[ch][k] = ai;
             }
