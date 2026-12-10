@@ -1,3 +1,4 @@
 build/
 *.wav
 *.rgba
+__pycache__/

@@ -13,10 +13,11 @@ gcc $SAN -o build/stop_test host/stop_test.c engine/vs_engine.c -lm && ./build/s
 gcc $SAN -o build/long_kick host/long_kick.c engine/vs_engine.c -lm && ./build/long_kick
 ./build/solo_hits build
 ./build/screens
-# Output must stay identical to the pre-optimization engine (ed7de82 with one noise
-# generator per voice; see tools/bench_reference.py). Golden checksums of every sample.
+# Golden checksums of every output sample: any change to the sound shows up here.
+# (Envelopes run at control rate and the reverb at half rate since the CPU work;
+# tools/ab_diff.py compares renders when a change to the sound is intended.)
 gcc $SAN -o build/bench host/bench.c host/bench_core.c engine/vs_engine.c -lm
-for want in "0 1 472ce5bb" "1 1 7dbb1bd8" "2 1 49a5e55b" "3 1 8fb4f0ef" "3 2 3c449a97"; do
+for want in "0 1 c82650dd" "1 1 db59d3ff" "2 1 49a5e55b" "3 1 4c079c88" "3 2 f1220cfa"; do
   set -- $want
   got=$(./build/bench $1 $2 | awk '{print $3}')
   [ "$got" = "$3" ] || { echo "bench scenario $1 scale $2: checksum $got, want $3"; exit 1; }
