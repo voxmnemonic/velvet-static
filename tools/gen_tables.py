@@ -52,9 +52,11 @@ t.append(f"#define VS_DUCK_REL_Q30 {round(0.9997 * Q30)}u\n")
 t.append(f"#define VS_STOP_MUL_Q30 {round(0.9985 * Q30)}u\n")
 
 # ---- waveshapes (audio context: must live in RAM) ----
-# The whole 1024-step sine turn, plus the first entry again for interpolation
+# A quarter of the 1024-step sine, in flash: the engine unfolds it into a
+# full turn in RAM at boot (sin_unfold), which gives exactly these values.
 full = [round(math.sin(2 * math.pi * i / 1024) * 32767) for i in range(1025)]
-t.append(arr("tab_sin_q15", "int16_t", full, audio=True, per_line=16))
+assert all(full[512 - i] == full[i] for i in range(513)) and all(full[512 + i] == -full[i] for i in range(513))
+t.append(arr("tab_sin_quarter_q15", "int16_t", full[:257], per_line=16))
 def soft(x):
     if x >= 3: return 1.0
     return x * (27 + x * x) / (27 + 9 * x * x)

@@ -57,6 +57,18 @@ static inline __attribute__((always_inline)) int32_t mulq(int32_t a, int32_t b, 
 /* ------------------------------------------------------------------ */
 /* Integer waveshapes                                                  */
 /* ------------------------------------------------------------------ */
+/* The sine turn (1024 steps and the first again), unfolded at boot from the
+ * quarter in flash: RAM is cheaper than flash here, and the audio code
+ * needs no quadrant logic. */
+static int16_t tab_sin_q15[1025];
+VS_CTRL static void sin_unfold(void)
+{
+    for (unsigned i = 0; i <= 256u; ++i) {
+        int16_t v = tab_sin_quarter_q15[i];
+        tab_sin_q15[i] = v; tab_sin_q15[512u - i] = v;
+        tab_sin_q15[512u + i] = (int16_t)-v; tab_sin_q15[(1024u - i)] = (int16_t)-v;
+    }
+}
 /* sin, Q24: 1024 steps per turn, linear interpolation between them */
 VS_INLINE int32_t lut_sin(uint32_t phase)             /* Q24 */
 {
@@ -692,6 +704,7 @@ void vs_engine_apply_all(void)
 
 void vs_engine_init(void)
 {
+    sin_unfold();
     for (unsigned t = 0; t < VS_TRACKS; ++t) {
         voice[t].fade = Q30; voice[t].amp = 0;
         voice[t].rng = 0x13572468u + 0x9e3779b9u * (t + 1u);   /* each voice its own noise */
