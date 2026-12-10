@@ -197,7 +197,7 @@ firmwares publish signed `.fwsc` packages. Before distributing builds, set
 
 ## Risks to check on first hardware run
 
-- **CPU.** The engine runs at about 2–3 % of realtime on a desktop core (66 µs per 128-frame block). The FM-1's core is far slower. Watch for the AUDIO OVERLOAD notice. If it shows, lower the reverb comb count or the voice count before anything else.
+- **CPU.** The engine renders voices in runs of up to 16 samples between sequencer events. `build/bench <scenario>` (built by `tools/run_tests.sh`) prints an output checksum, and `python3 tools/bench_cpu.py` counts instructions per second of audio on a Cortex-M3 model; `tools/bench_reference.py` writes the pre-optimization engine for comparison. The checksum test in `tools/run_tests.sh` fails if any change alters the sound. Watch for the AUDIO OVERLOAD notice in the emulator.
 - **Code that must stay in RAM.** `vs_render` and its inline helpers are placed in RAM with `FM1_AUDIO_CODE`, and the reverb tables with `FM1_AUDIO_DATA`. If the compiler emits library calls (float divide, int divide) from Flash-resident compiler-rt, audio could glitch during a SAVE. Check the map file for calls out of `.volatile_ram_code`.
 - **Storage location.** Saves live in the first six sectors of the stock sample area. Uploading samples or projects through the M-VAVE workbench while Velvet Static is installed will overwrite them. The CRC then rejects the slot and the default kit loads.
 - **Update identity.** The update identity is still fm1_open's `FM-1_8000014`. Pick a distinct one, as other community firmwares do, before publishing, so installers can tell it apart.
